@@ -119,9 +119,38 @@ class ExecutionPlanTests(unittest.TestCase):
                 raise RuntimeError("显存不足")
             return ["one.png"]
 
-        gallery, summary = execute_generation_plan(plan, generate)
+        with self.assertLogs("core.execution_plan", level="ERROR") as logs:
+            gallery, summary = execute_generation_plan(plan, generate)
         self.assertEqual(gallery, [("one.png", "模型一")])
         self.assertIn("模型二：显存不足", summary)
+        self.assertIn("RuntimeError: 显存不足", logs.output[0])
+
+    def test_failed_job_logs_original_traceback_without_input_payload(self):
+        plan = [
+            PlannedGeneration(
+                {
+                    "model_display_name": "example-model",
+                    "positive_prompt": "do-not-log-this-input",
+                },
+                "测试任务",
+            )
+        ]
+
+        def generate(_inputs, _progress):
+            raise TypeError("cannot pickle '_thread.lock' object")
+
+        with (
+            self.assertLogs("core.execution_plan", level="ERROR") as logs,
+            self.assertRaisesRegex(ExecutionPlanError, "cannot pickle"),
+        ):
+            execute_generation_plan(plan, generate)
+
+        self.assertEqual(len(logs.records), 1)
+        self.assertIs(logs.records[0].exc_info[0], TypeError)
+        self.assertIn("Traceback (most recent call last)", logs.output[0])
+        self.assertIn("in generate", logs.output[0])
+        self.assertIn("模型=example-model", logs.output[0])
+        self.assertNotIn("do-not-log-this-input", logs.output[0])
 
     def test_executor_stops_before_next_case_after_cancel(self):
         cancellation = threading.Event()

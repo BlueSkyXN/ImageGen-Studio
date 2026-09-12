@@ -7,6 +7,7 @@ trying to keep several checkpoints resident on one ZeroGPU allocation.
 
 from __future__ import annotations
 
+import logging
 import random
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -25,6 +26,8 @@ from core.settings import (
     MODEL_MAP_CHECKPOINT,
     MODEL_TYPE_MAP,
 )
+
+logger = logging.getLogger(__name__)
 
 MODE_SINGLE = "single"
 MODE_MODEL_PK = "model_pk"
@@ -441,6 +444,12 @@ def execute_generation_plan(
                     summary.append("- ⏹️ 已取消：后续组合未执行，已保留成功结果。")
                     break
                 raise
+            logger.exception(
+                "生成任务失败（%s/%s，模型=%s）",
+                index + 1,
+                total,
+                item.inputs.get("model_display_name", "未知"),
+            )
             summary.append(f"- ❌ {item.caption}：{exc}")
 
     if not gallery:

@@ -61,12 +61,10 @@ class SdImagePipeline(BasePipeline):
         else:
             return [model_display_name]
 
-    def _gpu_logic(self, ui_inputs: Dict, loras_string: str, workflow: Dict[str, Any], assembler: WorkflowAssembler, progress=gr.Progress(track_tqdm=True)):
+    def _gpu_logic(self, ui_inputs: Dict, loras_string: str, workflow: Dict[str, Any]):
         model_display_name = ui_inputs['model_display_name']
         succeeded = False
         try:
-            progress(0.4, desc="正在执行工作流…")
-
             initial_objects = {}
             decoded_images_tensor = WorkflowExecutor.execute_workflow(
                 workflow, initial_objects=initial_objects
@@ -306,16 +304,20 @@ class SdImagePipeline(BasePipeline):
             gpu_duration = estimate_gpu_duration(ui_inputs)
             progress(1.0, desc=f"模型已就绪，正在申请 GPU（预计上限 {gpu_duration} 秒）…")
 
+            # 取消信号和持有它的 assembler 留在 CPU 侧，不能跨 ZeroGPU 序列化边界。
+            gpu_inputs = {
+                key: value
+                for key, value in ui_inputs.items()
+                if key != "_cancel_event"
+            }
             results = self._execute_gpu_logic(
                 self._gpu_logic,
                 duration=gpu_duration,
                 default_duration=60,
                 task_name=f"ImageGen ({task_type})",
-                ui_inputs=ui_inputs,
+                ui_inputs=gpu_inputs,
                 loras_string=loras_string,
                 workflow=workflow,
-                assembler=assembler,
-                progress=progress
             )
 
             import json
