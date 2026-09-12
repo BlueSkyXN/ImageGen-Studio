@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import gradio as gr
 
-from ui.guidance import model_hint, recommended_params, task_help
+from ui.guidance import model_hint, recommended_params
 from .chain_handlers import (
     create_anima_controlnet_lllite_event_handlers,
     create_boogu_edit_event_handlers,
@@ -33,6 +33,7 @@ from .change_handlers import (
     run_on_load,
 )
 from .run_handlers import create_run_event, create_unified_run_event
+from .input_handlers import attach_input_events
 
 
 CHAIN_EVENT_FACTORIES = (
@@ -61,33 +62,6 @@ CHAIN_EVENT_FACTORIES = (
 def _append_if(target, component):
     if component is not None:
         target.append(component)
-
-
-def _task_switch_values(task_type):
-    uses_source = task_type in {"img2img", "outpaint", "hires_fix"}
-    labels = {
-        "img2img": "源图片（图生图）",
-        "outpaint": "源图片（扩图）",
-        "hires_fix": "源图片（高清修复）",
-    }
-    run_labels = {
-        "txt2img": "开始生成",
-        "img2img": "开始重绘",
-        "inpaint": "开始局部重绘",
-        "outpaint": "开始扩图",
-        "hires_fix": "开始高清修复",
-    }
-    return (
-        task_help(task_type),
-        gr.update(visible=uses_source),
-        gr.update(label=labels.get(task_type, "源图片")),
-        gr.update(visible=task_type == "inpaint"),
-        gr.update(visible=task_type == "img2img"),
-        gr.update(visible=task_type == "outpaint"),
-        gr.update(visible=task_type == "hires_fix"),
-        gr.update(visible=task_type == "txt2img"),
-        gr.update(value=run_labels.get(task_type, "开始生成")),
-    )
 
 
 def _select_quick_preset(preset):
@@ -283,25 +257,7 @@ def attach_event_handlers(ui_components, demo):
             )
 
         if task_type is None:
-            task_component = ui_components[f"task_type_{prefix}"]
-            task_component.change(
-                _task_switch_values,
-                [task_component],
-                [
-                    ui_components[f"task_help_{prefix}"],
-                    ui_components[f"source_panel_{prefix}"],
-                    ui_components[f"source_image_{prefix}"],
-                    ui_components[f"inpaint_panel_{prefix}"],
-                    ui_components[f"img2img_panel_{prefix}"],
-                    ui_components[f"outpaint_panel_{prefix}"],
-                    ui_components[f"hires_panel_{prefix}"],
-                    ui_components[f"size_panel_{prefix}"],
-                    ui_components[f"run_{prefix}"],
-                ],
-                show_progress="hidden",
-                api_name=False,
-                show_api=False,
-            )
+            attach_input_events(prefix, ui_components, demo)
             preset = ui_components[f"quick_preset_{prefix}"]
             preset.change(
                 _select_quick_preset,

@@ -14,6 +14,7 @@ from core.execution_plan import (
 from core.generation_logic import generate_image_wrapper
 from core.runtime_config import CONFIG
 from core.task_scheduler import TaskCancelledError
+from core.reference_inputs import clear_native_references
 
 
 _CANCEL_LOCK = threading.Lock()
@@ -222,6 +223,8 @@ def create_unified_run_event(prefix: str, ui_components: dict):
 
         task_type = values["task_type"]
         run_mode = values.get("_run_mode", "single")
+        if task_type != "txt2img" or run_mode != "single":
+            clear_native_references(values)
         source_image = values.pop("source_image", None)
         batch_driven = run_mode in {MODE_MULTI_INDEPENDENT, MODE_MULTI_MODEL_GRID}
         if task_type == "img2img" and not batch_driven:
@@ -246,35 +249,6 @@ def create_unified_run_event(prefix: str, ui_components: dict):
     result_gallery = ui_components[f"result_{prefix}"]
     run_summary = ui_components[f"run_summary_{prefix}"]
 
-    def change_run_mode(mode):
-        is_pk = mode in {MODE_MODEL_PK, MODE_MULTI_MODEL_GRID}
-        uses_files = mode in {
-            MODE_MULTI_INDEPENDENT,
-            MODE_MULTI_MODEL_GRID,
-            MODE_MULTI_REFERENCE,
-        }
-        return (
-            gr.update(visible=is_pk),
-            gr.update(visible=uses_files),
-            gr.update(visible=mode == MODE_MULTI_REFERENCE),
-            gr.update(visible=is_pk),
-        )
-
-    ui_components[f"run_mode_{prefix}"].change(
-        fn=change_run_mode,
-        inputs=[ui_components[f"run_mode_{prefix}"]],
-        outputs=[
-            ui_components[f"pk_models_{prefix}"],
-            ui_components[f"batch_images_{prefix}"],
-            ui_components[f"reference_role_{prefix}"],
-            ui_components[f"pk_model_defaults_{prefix}"],
-        ],
-        queue=False,
-        show_progress="hidden",
-        api_name=False,
-        show_api=False,
-    )
-
     def execute(
         request: gr.Request,
         progress=gr.Progress(track_tqdm=True),
@@ -288,6 +262,8 @@ def create_unified_run_event(prefix: str, ui_components: dict):
             values = create_inputs(*args)
             values["_cancel_event"] = cancel_event
             run_mode = values.pop("_run_mode", "single")
+            if values["task_type"] == "reference":
+                run_mode = MODE_MULTI_REFERENCE
             pk_models = values.pop("_pk_models", []) or []
             uploaded_files = values.pop("_batch_images", []) or []
             reference_role = values.pop("_reference_role", "auto") or "auto"
@@ -317,7 +293,10 @@ def create_unified_run_event(prefix: str, ui_components: dict):
                 cancel_event=cancel_event,
             )
         except (TaskCancelledError, ExecutionPlanError) as exc:
-            raise gr.Error(str(exc)) from exc
+            return gr.update(), (
+                f"### 本次未完成\n\n{exc}\n\n"
+                "已保留之前的成功结果（如有）；它们不是本次新生成的图片。"
+            )
         finally:
             with _CANCEL_LOCK:
                 if _CANCEL_EVENTS.get(key) is cancel_event:

@@ -10,6 +10,7 @@ from typing import List, Dict, Any
 from .base_pipeline import BasePipeline
 from core.settings import *
 from core.model_capabilities import supports_chain_for_model
+from core.reference_inputs import ImageInputError, prepare_image_bindings
 from imagegen_utils.app_utils import sanitize_prompt
 from core.workflow_assembler import WorkflowAssembler
 from core.runtime_config import CONFIG, estimate_gpu_duration
@@ -114,17 +115,6 @@ class SdImagePipeline(BasePipeline):
         enabled_chains = set(
             FEATURES_CONFIG.get(workflow_model_type, {}).get("enabled_chains", [])
         )
-        if task_type != "txt2img":
-            has_native_references = any(
-                any(ui_inputs.get(input_key) or [])
-                for chain_name in self.NATIVE_REFERENCE_CHAINS
-                for input_key in self.CHAIN_INPUT_KEYS[chain_name]
-            )
-            if has_native_references:
-                raise gr.Error(
-                    "原生多图参考编辑目前只支持“文生图 / 多图融合”。"
-                    "普通逐张重绘请使用图生图；不要同时叠加源图 latent 与参考图链。"
-                )
         for chain_name, input_keys in self.CHAIN_INPUT_KEYS.items():
             if (
                 chain_name not in enabled_chains
@@ -132,6 +122,10 @@ class SdImagePipeline(BasePipeline):
             ):
                 for input_key in input_keys:
                     ui_inputs[input_key] = []
+        try:
+            prepare_image_bindings(ui_inputs)
+        except ImageInputError as exc:
+            raise gr.Error(str(exc)) from exc
         if "pid" not in enabled_chains:
             ui_inputs["pid_settings"] = "OFF"
         if "vae" not in enabled_chains:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import gradio as gr
 
 from comfy_integration.nodes import SAMPLER_CHOICES, SCHEDULER_CHOICES
-from core.execution_plan import RUN_MODE_CHOICES
+from core.execution_plan import available_run_modes
 from core.runtime_config import CONFIG
 from core.settings import (
     ARCHITECTURES_CONFIG,
@@ -14,7 +14,7 @@ from core.settings import (
     MODEL_TYPE_MAP,
     RESOLUTION_MAP,
 )
-from ui.guidance import QUICK_PRESETS, model_hint, task_help
+from ui.guidance import QUICK_PRESETS, model_hint, prompt_guidance, task_help
 from .ui_components import (
     create_anima_controlnet_lllite_ui,
     create_boogu_edit_ui,
@@ -44,24 +44,19 @@ from .ui_components import (
 
 TASK_CHOICES = [
     ("✨ 文生图", "txt2img"),
-    ("🖼️ 图生图", "img2img"),
+    ("参考图编辑 / 融合", "reference"),
+    ("🖼️ 图生图（整体重绘）", "img2img"),
     ("🖌️ 局部重绘", "inpaint"),
     ("↔️ 扩图", "outpaint"),
     ("🔎 高清修复", "hires_fix"),
 ]
-
-PROMPT_EXAMPLES = [
-    ["一位银发少女站在雨夜车站，半身构图，电影感侧光，细腻插画，高质量"],
-    ["现代东方客厅，浅木色与米白配色，午后自然光，广角室内摄影"],
-    ["未来城市夜景，湿润街道倒影，霓虹灯，低机位，强烈纵深，电影概念设计"],
-]
-
 
 def create_ui() -> dict:
     prefix = "studio"
     components: dict = {"_task_prefixes": [(prefix, None)]}
     default_values = MODEL_DEFAULTS_CONFIG.get("Default", {})
     default_model = next(iter(MODEL_MAP_CHECKPOINT), None)
+    prompt_info = prompt_guidance("txt2img", "single", default_model)
     default_architecture = MODEL_TYPE_MAP.get(default_model, "SDXL")
     default_architecture_info = ARCHITECTURES_CONFIG.get("architectures", {}).get(
         default_architecture, {}
@@ -110,9 +105,9 @@ def create_ui() -> dict:
                     elem_classes="model-hint",
                 )
 
-            with gr.Accordion("批量、多图与模型 PK（可选）", open=False):
+            with gr.Accordion("图片输入与运行方式", open=True):
                 components[f"run_mode_{prefix}"] = gr.Dropdown(
-                    choices=RUN_MODE_CHOICES,
+                    choices=available_run_modes("txt2img", default_model),
                     value="single",
                     label="运行方式",
                     info="所有模式都顺序执行，不会同时把多个大模型塞进显存。",
@@ -132,7 +127,7 @@ def create_ui() -> dict:
                     file_types=["image"],
                     type="filepath",
                     allow_reordering=True,
-                    label="批量输入 / 多图参考",
+                    label="图片列表（按顺序编号，可拖动排序）",
                     visible=False,
                 )
                 with gr.Row():
@@ -152,29 +147,36 @@ def create_ui() -> dict:
                         info="Prompt、尺寸与种子保持一致；步数和 CFG 按模型推荐值。",
                         visible=False,
                     )
-                gr.Markdown(
+                components[f"input_hint_{prefix}"] = gr.Markdown(
                     "**怎么选：** 多图独立是 A→A′、B→B′；多图×多模型会执行图片和模型的组合；"
-                    "多图融合是把整组图片同时交给 Qwen/Mage-Flow/JoyAI/Boogu/Krea/Flux 等兼容模型。"
+                    "需要按指令修改或融合素材，请选择上方“参考图编辑 / 融合”。"
+                )
+                components[f"input_preview_{prefix}"] = gr.Gallery(
+                    label="本次有效图片（空槽位不编号）", columns=4, rows=1, height=200,
+                    object_fit="contain", interactive=False, visible=False,
+                    elem_id="input-image-preview",
                 )
 
             with gr.Group(elem_classes="prompt-card"):
                 components[f"prompt_{prefix}"] = gr.Textbox(
-                    label="3. 描述你想要的画面",
-                    placeholder="主体 + 动作 + 场景 + 构图 + 风格 + 光线",
+                    label=prompt_info["label"],
+                    placeholder=prompt_info["placeholder"],
                     lines=4,
                     max_lines=8,
                     value=default_values.get("positive_prompt", ""),
                 )
+                components[f"prompt_help_{prefix}"] = gr.Markdown(prompt_info["help"])
                 with gr.Accordion("负面提示词（可选）", open=False):
                     components[f"neg_prompt_{prefix}"] = gr.Textbox(
                         label="不希望出现的内容",
                         placeholder="例如：低质量、模糊、多余手指、水印",
                         lines=2,
                         value=default_values.get("negative_prompt", ""),
+                        info="是否生效取决于模型和 CFG；CFG=1 的常见采样路径通常不使用负面分支。",
                     )
-                gr.Examples(
-                    examples=PROMPT_EXAMPLES,
-                    inputs=[components[f"prompt_{prefix}"]],
+                components[f"prompt_examples_{prefix}"] = gr.Dataset(
+                    samples=prompt_info["examples"],
+                    components=["textbox"], type="values",
                     label="点一下填入示例",
                 )
 
@@ -351,14 +353,17 @@ def create_ui() -> dict:
     components.update(create_embedding_ui(prefix))
     components.update(create_style_ui(prefix))
     components.update(create_conditioning_ui(prefix))
-    components.update(create_reference_latent_ui(prefix))
-    components.update(create_hidream_o1_reference_ui(prefix))
-    components.update(create_joyai_reference_ui(prefix))
-    components.update(create_krea2_identity_edit_ui(prefix))
-    components.update(create_krea2_reference_edit_ui(prefix))
-    components.update(create_qwen_image_edit_ui(prefix))
-    components.update(create_boogu_edit_ui(prefix))
-    components.update(create_reference_image_ui(prefix))
+    with gr.Group() as native_reference_panel:
+        gr.Markdown("原生参考槽位（兼容旧用法）：仅普通文生图使用。参考图编辑 / 融合任务只读取上方图片列表；切换任务保留素材，但不混入本次生成。编号按有效图片预览为准。")
+        components.update(create_reference_latent_ui(prefix))
+        components.update(create_hidream_o1_reference_ui(prefix))
+        components.update(create_joyai_reference_ui(prefix))
+        components.update(create_krea2_identity_edit_ui(prefix))
+        components.update(create_krea2_reference_edit_ui(prefix))
+        components.update(create_qwen_image_edit_ui(prefix))
+        components.update(create_boogu_edit_ui(prefix))
+        components.update(create_reference_image_ui(prefix))
+    components[f"native_reference_panel_{prefix}"] = native_reference_panel
     components.update(create_vae_override_ui(prefix))
     components.update(create_pid_ui(prefix))
 

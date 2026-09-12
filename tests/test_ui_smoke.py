@@ -4,6 +4,7 @@ import os
 import sys
 import types
 import unittest
+import tempfile
 from unittest import mock
 
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
@@ -62,6 +63,82 @@ class UnifiedUiSmokeTests(unittest.TestCase):
                 "get_chain_schema",
             },
         )
+        input_update = next(fn for fn in app.fns.values() if getattr(fn.fn, "__qualname__", "") == "attach_input_events.<locals>.update")
+        args = [component.value for component in input_update.inputs]
+        args[:4] = ["reference", "lightx2v/Qwen-Image-Edit-2511-Lightning", "single", "style"]
+        updates = input_update.fn(*args)
+        self.assertEqual(updates[9]["value"], "multi_reference")
+        self.assertEqual(updates[10]["value"], "auto")
+        self.assertNotIn("value", updates[15])  # 切任务/模型只改引导，不覆盖用户 Prompt。
+        self.assertFalse(updates[1]["visible"])
+        self.assertFalse(updates[14]["visible"])
+        run = next(fn for fn in app.fns.values() if getattr(fn.fn, "__qualname__", "") == "create_unified_run_event.<locals>.execute")
+        args = [component.value for component in run.inputs]
+        args[0] = "reference"
+        args[1] = "lightx2v/Qwen-Image-Edit-2511-Lightning"
+        failure = run.fn(types.SimpleNamespace(session_hash="test-invalid-images"), lambda *_args, **_kwargs: None, *args)
+        self.assertEqual(failure[0], gradio.update())
+        self.assertIn("本次未完成", failure[1])
+        self.assertIn("不是本次新生成", failure[1])
+        app.close()
+
+    def test_input_context_uses_only_visible_inputs_and_current_model(self):
+        from ui.events.input_handlers import input_context
+        from ui.guidance import model_hint, prompt_guidance
+
+        edit = "lightx2v/Qwen-Image-Edit-2511-Lightning"
+        ref = input_context("reference", edit, "single", "style", ["new-a", "new-b"], "old-source", {"qwen_image_edit_data": ["old-ref"]})
+        self.assertEqual(ref["mode"], "multi_reference")
+        self.assertEqual(ref["role"], "auto")
+        self.assertEqual([image for image, _ in ref["preview"]], ["new-a", "new-b"])
+        self.assertFalse(ref["native"])
+        unsupported = input_context("reference", "Qwen-Image", "multi_reference", "auto")
+        self.assertFalse(unsupported["can_run"])
+        self.assertNotIn("Qwen 图片编辑", model_hint("Qwen-Image"))
+        independent = input_context("img2img", edit, "multi_independent", "auto", ["new"], "old")
+        self.assertEqual(independent["preview"][0][0], "new")
+        self.assertIn("当前图片", independent["prompt"]["help"])
+        self.assertNotEqual(prompt_guidance("txt2img", "single", edit)["examples"], prompt_guidance("reference", "multi_reference", edit)["examples"])
+
+    def test_api_reference_legacy_and_batch_execution_use_shared_plan(self):
+        from PIL import Image
+        import gradio.processing_utils as pu
+        from core import settings
+        from mcp_tools import common
+        from mcp_tools.run import handle_run
+
+        red, blue = Image.new("RGB", (32, 32), "red"), Image.new("RGB", (48, 32), "blue")
+        cases = [
+            {"task_type": "reference", "img1": red, "图2": blue, "prompt": "图1左，img2右"},
+            {"task_type": "txt2img", "chain": [{"injector_type": "qwen_image_edit", "image": red}, {"injector_type": "qwen_image_edit", "image": blue}], "prompt": "图1左，img2右"},
+            {"task_type": "img2img", "images": [red, blue], "run_mode": "multi_independent", "prompt": "当前图片转水彩"},
+            {"task_type": "img2img", "image": red, "prompt": "图1转水彩"},
+        ]
+        for case in cases:
+            called = []
+
+            def generate(ui_inputs, progress):
+                called.append(ui_inputs)
+                return [red.copy()]
+
+            with self.subTest(task=case["task_type"]), tempfile.TemporaryDirectory() as tmp, mock.patch.object(settings, "OUTPUT_DIR", tmp), mock.patch.object(
+                sys.modules["core.generation_logic"], "sd_image_pipeline", types.SimpleNamespace(run=generate), create=True
+            ), mock.patch.object(pu, "save_file_to_cache", side_effect=lambda path, cache_dir: path), mock.patch.dict(common._TASKS_DB, {}, clear=True):
+                response = handle_run({"model": "lightx2v/Qwen-Image-Edit-2511-Lightning", "width": 512, "height": 512, "seed": 123, **case})
+                self.assertEqual(response["status"], "completed", response)
+                result = response["result"]
+                self.assertEqual(len(result["images"]), len(called))
+                self.assertFalse(result["partial_success"])
+                self.assertEqual(result["seed"], 123)
+                if case["task_type"] in {"reference", "txt2img"}:
+                    self.assertEqual(len(called), 1)
+                    self.assertEqual(called[0]["positive_prompt"], "image 1左，image 2右")
+                    self.assertEqual([img.getpixel((0, 0)) for img in called[0]["qwen_image_edit_data"]], [(255, 0, 0), (0, 0, 255)])
+                    self.assertEqual(len(result["image_references"]), 2)
+                elif case.get("images"):
+                    self.assertEqual(len(called), 2)
+                    self.assertEqual([values["img2img_image"].size for values in called], [(32, 32), (48, 32)])
+                    self.assertEqual(called[0]["img2img_denoise"], 0.7)
 
     def test_reference_budget_rejects_oversized_advanced_image(self):
         from PIL import Image
@@ -74,6 +151,26 @@ class UnifiedUiSmokeTests(unittest.TestCase):
             _validate_reference_image_budget(
                 {"reference_latent_data": [Image.new("1", (3000, 2000))]}
             )
+
+    def test_api_partial_result_keeps_source_mapping_and_explicit_failure(self):
+        from PIL import Image
+        import gradio.processing_utils as pu
+        from core import settings
+        from mcp_tools import common
+        from mcp_tools.run import handle_run
+
+        def generate(ui_inputs, progress):
+            return [ui_inputs["img2img_image"]] if ui_inputs["_source_image_index"] == 1 else []
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(settings, "OUTPUT_DIR", tmp), mock.patch.object(
+            sys.modules["core.generation_logic"], "sd_image_pipeline", types.SimpleNamespace(run=generate), create=True
+        ), mock.patch.object(pu, "save_file_to_cache", side_effect=lambda path, cache_dir: path), mock.patch.dict(common._TASKS_DB, {}, clear=True), self.assertLogs("core.execution_plan", level="ERROR"):
+            response = handle_run({"task_type": "img2img", "model": "Krea-2-Turbo", "prompt": "当前图片转水彩", "run_mode": "multi_independent", "images": [Image.new("RGB", (32, 32)), Image.new("RGB", (32, 32))]})
+            self.assertEqual(response["status"], "completed")
+            self.assertEqual(len(response["result"]["images"]), 1)
+            self.assertTrue(response["result"]["partial_success"])
+            self.assertEqual([job["source_index"] for job in response["result"]["jobs"]], [1, 2])
+            self.assertEqual(response["result"]["jobs"][1]["status"], "failed")
 
     def test_model_download_preflight_preserves_disk_reserve(self):
         from imagegen_utils.app_utils import _assert_download_space

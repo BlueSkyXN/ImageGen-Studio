@@ -7,6 +7,7 @@ from typing import Dict, Any, List
 
 from core.settings import INPUT_DIR, MULTIPLIERS_MAP, LORA_DIR, EMBEDDING_DIR, VAE_DIR
 from core.runtime_config import CONFIG
+from core.reference_inputs import REFERENCE_CHAIN_SPECS
 from imagegen_utils.app_utils import (
     sanitize_filename,
     get_lora_path,
@@ -32,14 +33,7 @@ REFERENCE_IMAGE_LIMITS = {
     "flux1_ipadapter_data": 5,
     "sd3_ipadapter_chain": 5,
     "style_data": 5,
-    "reference_latent_data": 10,
-    "hidream_o1_reference_data": 10,
-    "joyai_reference_data": 2,
-    "krea2_identity_edit_data": 2,
-    "krea2_reference_edit_data": 3,
-    "qwen_image_edit_data": 3,
-    "boogu_edit_data": 10,
-    "reference_image_data": 10,
+    **{key: limit for key, limit in REFERENCE_CHAIN_SPECS.values()},
 }
 
 

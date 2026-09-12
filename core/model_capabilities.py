@@ -20,3 +20,17 @@ def supports_chain_for_model(model_name: str, chain_name: str) -> bool:
     if chain_name in _EDIT_ONLY_CHAINS:
         return "edit" in str(model_name).casefold()
     return True
+
+
+def enabled_chains_for_model(model_name: str) -> list[str]:
+    """以具体 checkpoint 为准，供界面、计划与 API 共用。"""
+    from core.settings import ARCHITECTURES_CONFIG, FEATURES_CONFIG, MODEL_TYPE_MAP
+
+    architecture = MODEL_TYPE_MAP.get(model_name, "SDXL")
+    model_type = ARCHITECTURES_CONFIG.get("architectures", {}).get(
+        architecture, {}
+    ).get("model_type", architecture.lower().replace(" ", "").replace(".", ""))
+    return [
+        chain for chain in FEATURES_CONFIG.get(model_type, {}).get("enabled_chains", [])
+        if supports_chain_for_model(model_name, chain)
+    ]

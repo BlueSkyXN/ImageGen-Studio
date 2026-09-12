@@ -168,6 +168,20 @@ class GpuBoundaryTests(unittest.TestCase):
         self.assertNotIn("_cancel_event", self.payloads[0]["ui_inputs"])
         self.release_models.assert_not_called()
 
+    def test_unsupported_stale_reference_does_not_block_img2img(self):
+        from PIL import Image
+
+        self.pipeline.run(self.inputs(task_type="img2img", img2img_image=Image.new("RGB", (64, 64)), qwen_image_edit_data=[Image.new("RGB", (32, 32))], positive_prompt="保留图1"), _LockedProgress())
+        self.download.assert_called_once()
+        self.assertEqual(self.payloads[0]["ui_inputs"]["qwen_image_edit_data"], [])
+        self.assertEqual(self.payloads[0]["ui_inputs"]["positive_prompt"], "保留image 1")
+
+    def test_invalid_numbered_reference_rejected_before_download_and_gpu(self):
+        with self.assertRaisesRegex(RuntimeError, "本次只有 0"):
+            self.pipeline.run(self.inputs(positive_prompt="img2"), _LockedProgress())
+        self.download.assert_not_called()
+        self.assertEqual(self.payloads, [])
+
     def test_cancellation_after_download_stays_on_cpu(self):
         cancellation = threading.Event()
         self.download.side_effect = lambda *args, **kwargs: cancellation.set()

@@ -28,7 +28,7 @@ def build_ui(event_handler_function):
             """
             <section id="studio-hero">
               <h1>ImageGen Studio</h1>
-              <p>一套界面完成文生图、图生图、局部重绘、扩图和高清修复。模型与任务切换会保留你的提示词和已上传素材。</p>
+              <p>一套界面完成文生图、参考图编辑 / 融合、整体重绘、扩图和修复。切换任务与模型会保留提示词和素材，仅当前有效输入参与生成。</p>
             </section>
             <section class="studio-steps" aria-label="快速开始">
               <div class="studio-step"><b>① 选任务</b><span>先决定生成、编辑，还是修复图片</span></div>

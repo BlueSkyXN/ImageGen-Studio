@@ -17,11 +17,18 @@ from typing import Any
 
 from PIL import Image
 
-from core.model_capabilities import supports_chain_for_model
+from core.reference_inputs import (
+    ImageInputError as ExecutionPlanError,
+    REFERENCE_CHAIN_SPECS,
+    SOURCE_IMAGE_KEYS,
+    clear_native_references,
+    prepare_image_bindings,
+    reference_choices,
+    validate_image_budget,
+)
 from core.runtime_config import CONFIG
 from core.settings import (
     ARCHITECTURES_CONFIG,
-    FEATURES_CONFIG,
     MODEL_DEFAULTS_CONFIG,
     MODEL_MAP_CHECKPOINT,
     MODEL_TYPE_MAP,
@@ -71,21 +78,15 @@ COMPARISON_CHAIN_INPUT_KEYS = (
     "reference_image_data",
 )
 
-# (chain name, pipeline input key, maximum images supported by its injector)
-REFERENCE_CHAIN_SPECS = {
-    "qwen_image_edit": ("qwen_image_edit_data", 3),
-    "joyai_image": ("joyai_reference_data", 2),
-    "boogu_image_edit": ("boogu_edit_data", 10),
-    "reference_image": ("reference_image_data", 10),
-    "reference_latent": ("reference_latent_data", 10),
-    "hidream_o1_reference": ("hidream_o1_reference_data", 10),
-    "krea2_identity_edit": ("krea2_identity_edit_data", 2),
-    "krea2_style_reference": ("krea2_reference_edit_data", 3),
-}
-
-
-class ExecutionPlanError(ValueError):
-    pass
+def available_run_modes(task_type: str, model_name: str) -> list[tuple[str, str]]:
+    if task_type == "reference":
+        return [("整组参考图一起编辑", MODE_MULTI_REFERENCE)] if reference_choices(model_name) else []
+    modes = {MODE_SINGLE, MODE_MODEL_PK}
+    if task_type in INDEPENDENT_IMAGE_TASK_KEYS:
+        modes.update({MODE_MULTI_INDEPENDENT, MODE_MULTI_MODEL_GRID})
+    if task_type == "txt2img" and reference_choices(model_name):
+        modes.add(MODE_MULTI_REFERENCE)
+    return [choice for choice in RUN_MODE_CHOICES if choice[1] in modes]
 
 
 @dataclass(frozen=True)
@@ -219,42 +220,12 @@ def load_uploaded_images(uploaded_files: Sequence[Any] | None) -> list[Image.Ima
 
 
 def _pick_reference_chain(model_name: str, role: str) -> tuple[str, str, int]:
-    workflow_type = _workflow_type(model_name)
-    enabled = set(
-        FEATURES_CONFIG.get(workflow_type, {}).get("enabled_chains", [])
-    )
-
-    if role == "identity":
-        order = ["krea2_identity_edit"]
-    elif role == "style":
-        # The generic FLUX style injector has a different image/weight schema;
-        # keep this high-level path limited to the validated Krea reference chain.
-        order = ["krea2_style_reference"]
-    else:
-        order = [
-            "qwen_image_edit",
-            "joyai_image",
-            "boogu_image_edit",
-            "reference_image",
-            "reference_latent",
-            "hidream_o1_reference",
-            "krea2_identity_edit",
-            "krea2_style_reference",
-        ]
-
-    for chain_name in order:
-        if (
-            chain_name in enabled
-            and chain_name in REFERENCE_CHAIN_SPECS
-            and supports_chain_for_model(model_name, chain_name)
-        ):
-            input_key, maximum = REFERENCE_CHAIN_SPECS[chain_name]
-            return chain_name, input_key, maximum
-
-    if role in {"identity", "style"}:
-        raise ExecutionPlanError(
-            f"模型“{model_name}”不支持所选的{('身份' if role == 'identity' else '风格')}参考方式。"
-        )
+    choices = reference_choices(model_name)
+    if role in choices:
+        selected = choices[role]
+        return selected["chain"], selected["input_key"], selected["max_images"]
+    if choices:
+        raise ExecutionPlanError(f"模型“{model_name}”不支持参考用途 {role}；可选：{', '.join(choices)}。")
     raise ExecutionPlanError(
         f"模型“{model_name}”没有可自动使用的多图参考链；请换用编辑/多模态模型。"
     )
@@ -272,6 +243,14 @@ def build_execution_plan(
 
     if mode not in {choice[1] for choice in RUN_MODE_CHOICES}:
         raise ExecutionPlanError(f"未知运行模式：{mode}")
+
+    base_inputs = dict(base_inputs)
+    if base_inputs.get("task_type") == "reference":
+        if mode == MODE_SINGLE:
+            mode = MODE_MULTI_REFERENCE
+        if mode != MODE_MULTI_REFERENCE:
+            raise ExecutionPlanError("参考图编辑 / 融合只支持整组参考一起处理；逐张重绘请选图生图。")
+        base_inputs["task_type"] = "txt2img"
 
     base_model = str(base_inputs.get("model_display_name") or "")
     if base_model not in MODEL_MAP_CHECKPOINT:
@@ -293,6 +272,18 @@ def build_execution_plan(
         raise ExecutionPlanError("模型 PK 至少需要再选择 1 个对比模型。")
 
     source_images = list(images or [])
+    if len(source_images) > CONFIG.max_multi_images:
+        raise ExecutionPlanError(f"一次最多输入 {CONFIG.max_multi_images} 张图片；当前为 {len(source_images)} 张。")
+    if any(image is None for image in source_images):
+        raise ExecutionPlanError("图片列表不能包含空项；请按图1、图2的顺序连续提供图片。")
+    validate_image_budget(source_images)
+    if source_images and mode in {MODE_SINGLE, MODE_MODEL_PK}:
+        key = SOURCE_IMAGE_KEYS.get(base_inputs.get("task_type"))
+        if not key or len(source_images) != 1:
+            raise ExecutionPlanError("普通生成 / 模型 PK 只接受一张源图；多图请显式选择逐图处理或参考图编辑 / 融合。")
+        if base_inputs.get(key) is not None:
+            raise ExecutionPlanError("源图与图片列表不能同时提供，请只使用一个图片入口。")
+        base_inputs[key] = source_images[0]
     shared_seed = base_inputs.get("seed", -1)
     try:
         shared_seed = int(shared_seed)
@@ -337,12 +328,13 @@ def build_execution_plan(
                     _make_fair_comparison(values)
                 values["seed"] = shared_seed
                 values[task_input_key] = image
+                values["_source_image_index"] = image_index
                 caption = _caption(f"输入 {image_index} · {model_name}", values)
                 plan.append(PlannedGeneration(values, caption))
 
     elif mode == MODE_MULTI_REFERENCE:
         if str(base_inputs.get("task_type")) != "txt2img":
-            raise ExecutionPlanError("多图融合请把任务切换为“文生图”；参考图会直接进入编辑模型。")
+            raise ExecutionPlanError("多图融合请选“参考图编辑 / 融合”（也兼容文生图）；普通图生图是逐张重绘。")
         if not source_images:
             raise ExecutionPlanError("多图融合需要上传至少 1 张参考图。")
         chain_name, input_key, maximum = _pick_reference_chain(
@@ -353,8 +345,9 @@ def build_execution_plan(
                 f"当前模型的 {chain_name} 最多支持 {maximum} 张参考图。"
             )
         values = _for_model(base_inputs, base_model, False)
-        existing = [value for value in values.get(input_key, []) if value is not None]
-        values[input_key] = [*existing, *source_images][:maximum]
+        # 高层入口的文件列表是唯一素材源；隐藏的旧槽位保留在 UI，不并入本次任务。
+        clear_native_references(values)
+        values[input_key] = source_images
         values["seed"] = shared_seed
         plan.append(
             PlannedGeneration(
@@ -377,6 +370,11 @@ def build_execution_plan(
             f"预计输出 {estimated_outputs} 张，超过上限 {CONFIG.max_plan_outputs}；"
             "请减少模型、输入图片或单次生成数量。"
         )
+    for item in plan:
+        prepare_image_bindings(
+            item.inputs, independent=mode in {MODE_MULTI_INDEPENDENT, MODE_MULTI_MODEL_GRID},
+        )
+
     # Release Comfy's global model state only at an actual model boundary.  The
     # final model remains warm for a likely follow-up generation.
     for current, following in pairwise(plan):

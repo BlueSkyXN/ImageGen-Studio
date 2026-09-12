@@ -14,6 +14,7 @@ from .common import (
 )
 from .error_schema import make_validation_error, make_not_found_error
 from core.model_capabilities import supports_chain_for_model
+from .image_requests import image_workflow_contract
 
 
 def handle_get_model_features(model: str) -> dict:
@@ -80,7 +81,11 @@ def handle_get_model_features(model: str) -> dict:
         "cfg": merged_defaults.get("cfg", 1.0),
     }
 
-    supported_tasks = [t["task_type"] for t in _TASK_DEFINITIONS]
+    image_workflows = image_workflow_contract(model)
+    supported_tasks = [
+        t["task_type"] for t in _TASK_DEFINITIONS
+        if t["task_type"] != "reference" or image_workflows["reference_supported"]
+    ]
 
     result = {
         "name": model,
@@ -88,6 +93,7 @@ def handle_get_model_features(model: str) -> dict:
         "supported_tasks": supported_tasks,
         "supported_features": supported_features,
         "default_parameter": default_parameter,
+        "image_workflows": image_workflows,
     }
 
     default_pos = model_specific_defaults.get(

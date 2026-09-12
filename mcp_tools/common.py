@@ -202,9 +202,17 @@ def _load_yaml(filepath: str) -> dict:
 _COMMON_OPTIONAL_INPUTS = [
     "steps", "cfg", "sampler", "scheduler", "seed",
     "negative_prompt", "batch_size", "chain", "async_execution",
+    "images", "run_mode", "extra_models", "reference_role", "use_model_defaults",
 ]
 
 _TASK_DEFINITIONS = [
+    {
+        "task_type": "reference",
+        "display_name": "参考图编辑 / 融合",
+        "description": "一张图按指令编辑，多张图整组参考。images 按数组顺序从 1 编号；图1 / img1 / image1 等价。先查询 get_model_features.image_workflows 的用途和张数上限，不需要填写 chain。",
+        "required_inputs": ["prompt", "images", "width", "height"],
+        "optional_inputs": [field for field in _COMMON_OPTIONAL_INPUTS if field != "images"],
+    },
     {
         "task_type": "txt2img",
         "display_name": "Text-to-Image",
@@ -215,9 +223,9 @@ _TASK_DEFINITIONS = [
     {
         "task_type": "img2img",
         "display_name": "Image-to-Image",
-        "description": "Perform global repaint and style transfer based on a source image. Denoise strength must be specified.",
-        "required_inputs": ["prompt", "image", "denoise"],
-        "optional_inputs": _COMMON_OPTIONAL_INPUTS,
+        "description": "Perform global repaint and style transfer based on a source image. Denoise defaults to 0.7 when omitted.",
+        "required_inputs": ["prompt", "image"],
+        "optional_inputs": ["denoise"] + _COMMON_OPTIONAL_INPUTS,
     },
     {
         "task_type": "inpaint",
@@ -241,6 +249,65 @@ _TASK_DEFINITIONS = [
         "optional_inputs": ["upscaler", "denoise"] + _COMMON_OPTIONAL_INPUTS,
     },
 ]
+
+
+def _find_model_record(model: str) -> tuple[str | None, dict | None]:
+    """Return the registry architecture and record for a display name."""
+
+    model_list = _load_yaml(_MODEL_LIST_PATH)
+    for architecture, architecture_data in (model_list.get("Checkpoint", {}) or {}).items():
+        if not isinstance(architecture_data, dict):
+            continue
+        for record in architecture_data.get("models", []) or []:
+            if isinstance(record, dict) and record.get("display_name") == model:
+                return architecture, record
+    return None, None
+
+
+def _resolve_feature_name(chain_type: str) -> str | None:
+    """Resolve a canonical chain feature from its name or configured alias."""
+
+    chain_features = _load_yaml(_CHAIN_FEATURES_PATH)
+    if chain_type in chain_features:
+        return chain_type
+    for feature_name, feature_data in chain_features.items():
+        aliases = feature_data.get("chains") if isinstance(feature_data, dict) else None
+        if aliases == chain_type or (isinstance(aliases, list) and chain_type in aliases):
+            return feature_name
+    return None
+
+
+_FEATURE_ADAPTER_ALIASES = {
+    "boogu_edit": "boogu_image_edit",
+}
+
+
+def _canonicalize_chain_type(chain_type: str) -> str:
+    """Normalize explicitly supported legacy request aliases."""
+
+    return _FEATURE_ADAPTER_ALIASES.get(chain_type, chain_type)
+
+
+def _get_model_feature_context(model: str) -> dict | None:
+    """Return registry-backed architecture and enabled-chain information."""
+
+    architecture, _ = _find_model_record(model)
+    if not architecture:
+        return None
+    architecture_config = _load_yaml(_MODEL_ARCHITECTURES_PATH).get("architectures", {}) or {}
+    architecture_info = architecture_config.get(architecture, {}) or {}
+    model_type = architecture_info.get("model_type", architecture.lower())
+    features_config = _load_yaml(_IMAGE_GEN_FEATURES_PATH)
+    enabled = features_config.get(model_type, {}) or {}
+    from core.model_capabilities import supports_chain_for_model
+
+    return {
+        "architecture": architecture,
+        "model_type": model_type,
+        "enabled_chains": set(enabled.get("enabled_chains", []) or []),
+        "supports_chain": lambda chain: supports_chain_for_model(model, chain),
+    }
+
 
 _TASKS_DB: Dict[str, Dict[str, Any]] = {}
 _TASKS_LOCK = threading.RLock()
@@ -351,9 +418,9 @@ def _execute_imagegen_pipeline(task_id: str, params: dict):
             "denoise": params.get("denoise", 1.0),
         }
 
-        if "image" in params and params["image"]:
-            pil_img = _parse_image_param(params["image"])
-            if pil_img:
+        if task_type in {"img2img", "inpaint", "outpaint", "hires_fix"}:
+            pil_img = _parse_image_param(params.get("image"))
+            if pil_img is not None or params.get("images"):
                 if task_type == "img2img":
                     ui_inputs["img2img_image"] = pil_img
                     ui_inputs["img2img_denoise"] = params.get("denoise", 0.7)
@@ -735,8 +802,40 @@ def _execute_imagegen_pipeline(task_id: str, params: dict):
 
         _update_task(task_id, progress=50)
 
-        # Execute Pipeline
-        output = sd_image_pipeline.run(ui_inputs=ui_inputs, progress=DummyProgress())
+        from core.execution_plan import build_execution_plan, execute_generation_plan
+
+        plan = build_execution_plan(
+            ui_inputs, mode=params.get("run_mode", "single"),
+            images=[_parse_image_param(value) for value in params.get("images", [])],
+            extra_models=params.get("extra_models"),
+            reference_role=params.get("reference_role", "auto"),
+            use_model_defaults=params.get("use_model_defaults", True),
+        )
+        jobs = []
+
+        def generate(values, progress):
+            job = {"model": values["model_display_name"], "task_type": values["task_type"], "status": "processing"}
+            if "_source_image_index" in values:
+                job["source_index"] = values["_source_image_index"]
+            jobs.append(job)
+            try:
+                result = sd_image_pipeline.run(ui_inputs=values, progress=progress)
+                if result is None or (isinstance(result, list) and not result):
+                    raise ValueError("生成器没有返回图片。")
+                job.update(status="completed", output_count=len(result) if isinstance(result, list) else int(result is not None))
+                return result
+            except Exception as exc:
+                job.update(status="failed", error=str(exc))
+                raise
+            finally:
+                job.update(
+                    seed=values.get("seed"), width=values.get("width"), height=values.get("height"),
+                    effective_prompt=values.get("positive_prompt", ""),
+                    image_references=values.get("_image_references", []),
+                )
+
+        output, summary = execute_generation_plan(plan, generate, progress=DummyProgress())
+        ui_inputs = plan[0].inputs
 
         try:
             from core.settings import OUTPUT_DIR
@@ -753,8 +852,9 @@ def _execute_imagegen_pipeline(task_id: str, params: dict):
 
         base_url = _get_public_base_url()
         images = []
-        raw_list = output if isinstance(output, list) else ([output] if output else [])
-        for idx, item in enumerate(raw_list):
+        captions = []
+        for idx, (item, caption) in enumerate(output):
+            captions.append(caption)
             target_path = None
             if hasattr(item, "save"):  # PIL Image
                 filename = f"mcp_{task_id}_{idx}.png"
@@ -789,6 +889,12 @@ def _execute_imagegen_pipeline(task_id: str, params: dict):
                 "width": ui_inputs.get("width", params.get("width", 1024)),
                 "height": ui_inputs.get("height", params.get("height", 1024)),
                 "execution_time_seconds": execution_time,
+                "effective_prompt": ui_inputs.get("positive_prompt", ""),
+                "image_references": ui_inputs.get("_image_references", []),
+                "captions": captions,
+                "jobs": jobs,
+                "partial_success": any(job["status"] == "failed" for job in jobs),
+                "summary": summary,
             },
         )
 

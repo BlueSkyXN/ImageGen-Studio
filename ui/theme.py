@@ -12,6 +12,11 @@ APP_CSS = r"""
   margin: 0 auto !important;
 }
 
+#input-image-preview .grid-container {
+  grid-template-rows: 160px;
+  grid-auto-rows: 160px;
+}
+
 #studio-hero {
   padding: 28px 30px;
   margin: 14px 0 18px;

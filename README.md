@@ -200,11 +200,11 @@ Fluxus 与 ImageGen 共享同一 Git 历史，Fluxus 当前版本只调整了品
 
 ## 支持能力
 
-- 任务：文生图、图生图、局部重绘、扩图、高清修复。
+- 任务：文生图、参考图编辑 / 融合、图生图（整体重绘）、局部重绘、扩图、高清修复。
 - 模型：由 `yaml/model_list.yaml` 驱动，当前包含 30 类架构、92 个显示模型。
 - 扩展：LoRA、ControlNet、IP-Adapter、Embedding、区域提示、多图编辑、VAE、PiD 等。
 - 输出：PNG 内写入生成参数和完整 ComfyUI 工作流元数据。
-- 中文 Prompt：默认原样传递，不做隐式翻译；模型说明会区分中文自然语言和英文标签型模型。
+- 中文 Prompt：不做隐式翻译或扩写；只统一显式图片编号，模型说明会区分中文自然语言和英文标签型模型。
 
 ## 批量、多图与模型 PK
 
@@ -219,7 +219,11 @@ Fluxus 与 ImageGen 共享同一 Git 历史，Fluxus 当前版本只调整了品
 | 多图融合 | 多张图共同作为一组参考 | 由兼容的编辑模型融合为 1–4 张结果 |
 
 - 多图独立目前支持图生图、扩图和高清修复；局部重绘需要逐张图片配对蒙版，暂不做批量。
-- 多图融合内部固定走“文生图 + 模型专属参考链”，不会与图生图 base latent 混用。Prompt 可按“参考图 1 / 2 / 3”说明各图角色。
+- 按指令改图请选择“参考图编辑 / 融合”：一张图编辑，多张图整组参考。内部走 `txt2img + 模型专属参考链`，不与整体重绘的源图 latent 混用；兼容旧的“文生图 + 多图融合”选择。
+- 图片列表按显示顺序从 1 编号，可拖动排序；有效图片预览中的 `图1 = img1 = image1` 指向同一张图，送入模型时统一为 `image 1`。空槽位不编号；重排/删除后编号随预览更新。编号只是输入对应关系，不保证每种模型都能精确执行空间或身份指令。
+- 提示词中的 `图1`、`图 1`、`参考图1`、`图片1`、`img1`、`IMG1`、`image 1` 均可使用；不存在的编号会在模型下载 / GPU 生成前报错。双引号、中文引号或反引号内的编号视为需要显示的文字，不解析；文件名和标识符不替换。
+- 高层图片列表是当前任务的唯一图片来源，不合并下方旧参考槽位。切换任务/模型会保留隐藏素材供切回，但隐藏或不兼容的原生参考图不参加生成。普通文生图仍兼容下方原生参考槽位；多个原生参考链同时使用时不能用统一编号引用，推荐高层入口。
+- 多图独立 / 图片×模型共用一条 Prompt，请写“当前图片”，不能用 `img2` 跨图引用；需要两图同时参与时改用参考图编辑 / 融合。超出张数限制明确报错，不静默丢图。
 - 多图融合是生成式参考，不保证无损拼接、角色逐像素保留或确定性元素替换。
 - PK 默认采用各模型推荐采样参数；关闭后才严格复用当前步数、CFG、采样器和调度器。同一 Seed 在不同架构之间只是尽量控制变量，不表示初始噪声数学等价。
 - PK V1 会关闭 LoRA、ControlNet、IP-Adapter、参考链、自定义 VAE 和 PiD，只比较所有基础 checkpoint 都具备的 Prompt / 源图能力，避免某个模型偷偷多一层条件。
@@ -314,7 +318,68 @@ COMFYUI_PATH=/absolute/path/to/ComfyUI python app.py
 
 `get_feature_list()` 空参默认返回 Fluxus 兼容的完整 schema；如需节省 MCP token，传 `compact=true` 获取摘要。也可以传 `feature_name`，或使用 `get_chain_schema(chain_type)` 查询单项完整 schema。
 
+`run` 会在排队前校验基础参数、chain 结构和模型扩展能力；请求未知或明显不兼容的 chain 会明确失败。数值字符串会先归一化，不要求调用方严格区分 JSON 数字与表单字符串。
+
 所有 UI 原子事件均隐藏，不作为公共 API 暴露。
+
+### AI 调用图片编辑与批量任务
+
+推荐流程：`get_task_list()` → `get_model_list()` → `get_model_features(model)` → `run(json_params)` → 轮询 `get_task_status(task_id)`。`get_model_features.image_workflows` 提供具体模型的运行方式、参考用途、图片上限、增量参数 schema 和使用规则；AI 不需要猜 `injector_type`。不传 `steps/cfg/sampler/scheduler` 时服务端沿用模型推荐值，负面提示词是否生效仍取决于模型和 CFG。
+
+编辑两张参考图的 JSON 模板（图片值需替换为实际可访问的 URL 或完整 Base64 Data URI）：
+
+```json
+{
+  "task_type": "reference",
+  "model": "lightx2v/Qwen-Image-Edit-2511-Lightning",
+  "prompt": "保留图1的主体，参考 img2 的背景和光线。",
+  "images": ["https://example.com/subject.png", "https://example.com/background.png"],
+  "reference_role": "auto",
+  "width": 1024,
+  "height": 1024,
+  "async_execution": true
+}
+```
+
+也可用顶层 `"img1": "...", "图2": "..."` 替代 `images`，按数值排序而非 JSON 字段顺序。编号必须连续且唯一；`img1` 与 `图1` 重复、跳号、空项、`images` 与 `image` / 原生参考 `chain` 混用都会报 `INVALID_PARAMS`。输入图片支持公网 HTTP(S) URL 和 Base64 Data URI，不接受服务端本地路径。
+
+| 意图 | 最小图片参数 |
+|---|---|
+| 一图指令编辑 / 多图融合 | `task_type=reference`、`images`、`width`、`height`；默认 `run_mode=multi_reference` |
+| 普通整体重绘 | `task_type=img2img`、`image`（或单元素 `images`）；可设 `denoise` |
+| 多图逐张重绘 | `task_type=img2img`、`run_mode=multi_independent`、`images`；Prompt 共用 |
+| 图片×模型 | 同上，改为 `run_mode=multi_model_grid` 并加 `extra_models` |
+| 模型 PK | 原任务参数加 `run_mode=model_pk`、`extra_models`；只比较基础模型 |
+
+旧的 `image`、`txt2img + chain`、同步 / 异步调用、`run_imagegen` 保留。参考用途默认 `auto`；`identity` / `style` 只在模型 discovery 明确返回时使用，不能跨模型猜测。
+
+Gradio Client 传参和异步轮询方式（`params` 使用上面的 JSON 内容）：
+
+```python
+import json
+import time
+from gradio_client import Client
+
+client = Client("BlueSkyXN/ImageGen-Studio")
+task = client.predict(json_params=json.dumps(params, ensure_ascii=False), api_name="/run")
+if "error" in task:
+    raise RuntimeError(task["error"])
+while task["status"] in {"queued", "processing"}:
+    time.sleep(2)
+    task = client.predict(task_id=task["task_id"], api_name="/get_task_status")
+if task["status"] == "failed":
+    raise RuntimeError(task["error"])
+print(task["result"])
+```
+
+轮询超时应重查同一 `task_id`，不要重复提交生成。`result.images` 仍是图片 URL 列表；新增 `image_references`、`effective_prompt`、`captions`、`jobs`、`partial_success` 和 `summary` 用于检查实际编号、送入模型的 Prompt、各子任务结果。批量任务的尺寸/seed 以 `jobs` 为准，顶层字段兼容保留首任务值。匿名 HF 调用仍受 ZeroGPU 额度限制，已有授权客户端可按自身认证方式传入 HF token。
+
+### 配置入口
+
+- 模型清单：`yaml/model_list.yaml`；模型推荐采样参数：`yaml/model_defaults.yaml`，UI 重置按钮和 API 默认值沿用此配置。
+- 架构扩展：`yaml/image_gen_features.yaml`；具体 checkpoint 的编辑能力限制：`core/model_capabilities.py`。
+- 原生参考图张数：`core/reference_inputs.py` 的 `REFERENCE_CHAIN_SPECS` 与 injector 容量一致；有效上限还受 `IMAGEGEN_MAX_MULTI_IMAGES`、`IMAGEGEN_MAX_REFERENCE_IMAGES` 限制，修改后重启生效。仅提高环境变量不能突破模型容量。
+- 像素和任务预算沿用上表的 `IMAGEGEN_MAX_*` 环境变量；界面、执行计划与 API discovery 共用，不需维护另一套 API 参数表。
 
 ## 验证
 
@@ -323,7 +388,7 @@ python -m compileall -q .
 python -m unittest discover -s tests -v
 ```
 
-界面烟测会以 stub ComfyUI 构建完整 Gradio 配置，因此不需要下载模型或占用 GPU。
+界面烟测在安装 Gradio 后会以 stub ComfyUI 构建完整配置，因此不需要下载模型或占用 GPU；未安装 Gradio 时相关用例会跳过。
 
 ## 目录
 
