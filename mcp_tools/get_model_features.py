@@ -13,7 +13,7 @@ from .common import (
     _TASK_DEFINITIONS,
 )
 from .error_schema import make_validation_error, make_not_found_error
-from core.model_capabilities import supports_chain_for_model
+from core.model_capabilities import supports_chain_for_model, prompt_profile
 from .image_requests import image_workflow_contract
 
 
@@ -93,6 +93,8 @@ def handle_get_model_features(model: str) -> dict:
         "supported_tasks": supported_tasks,
         "supported_features": supported_features,
         "default_parameter": default_parameter,
+        "default_parameter_scope": "base_generation",
+        "prompting": prompt_profile(model, model_defaults),
         "image_workflows": image_workflows,
     }
 

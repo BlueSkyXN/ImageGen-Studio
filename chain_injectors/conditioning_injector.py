@@ -1,3 +1,6 @@
+from ._conditioning import prompt_clip
+
+
 def inject(assembler, chain_definition, chain_items):
     if not chain_items:
         return
@@ -29,7 +32,7 @@ def inject(assembler, chain_definition, chain_items):
     if clip_node_name not in assembler.node_map:
         print(f"Warning: CLIP source node '{clip_node_name}' for Conditioning chain not found. Skipping.")
         return
-    clip_connection = [assembler.node_map[clip_node_name], int(clip_idx_str)]
+    clip_connection = prompt_clip(assembler, 'pos_prompt', clip_node_name, int(clip_idx_str))
 
     original_positive_connection = assembler.workflow[target_node_id]['inputs'][target_input_name]
 

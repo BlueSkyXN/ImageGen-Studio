@@ -1,5 +1,6 @@
 import os
 from imagegen_utils.app_utils import ensure_file_downloaded
+from ._conditioning import prompt_clip, prompt_text
 
 def inject(assembler, chain_definition, chain_items):
     if not chain_items:
@@ -53,12 +54,8 @@ def inject(assembler, chain_definition, chain_items):
     if vae_loader_name in assembler.node_map:
         vae_connection = [assembler.node_map[vae_loader_name], 0]
 
-    clip_connection = None
-    if clip_loader_name in assembler.node_map:
-        clip_connection = [assembler.node_map[clip_loader_name], 0]
-    elif pos_prompt_name in assembler.node_map:
-        pos_id = assembler.node_map[pos_prompt_name]
-        clip_connection = assembler.workflow[pos_id]['inputs'].get('clip')
+    clip_connection = prompt_clip(assembler, pos_prompt_name, clip_loader_name)
+    options = getattr(assembler, 'ui_values', {}).get('reference_options', {})
 
     lora_loader_id = assembler._get_unique_id()
     lora_loader_node = assembler._get_node_template("LoraLoaderModelOnly")
@@ -90,7 +87,7 @@ def inject(assembler, chain_definition, chain_items):
 
     patch_id = assembler._get_unique_id()
     patch_node = assembler._get_node_template("Krea2EditModelPatch")
-    patch_node['inputs']['ref_boost'] = 4
+    patch_node['inputs']['ref_boost'] = options.get('ref_boost', 4)
     patch_node['inputs']['ref_boost_a'] = 1
     patch_node['inputs']['fit_mode'] = "fit"
     patch_node['inputs']['model'] = [lora_loader_id, 0]
@@ -112,32 +109,13 @@ def inject(assembler, chain_definition, chain_items):
     pos_prompt_id = assembler.node_map.get(pos_prompt_name)
     neg_prompt_id = assembler.node_map.get(neg_prompt_name)
 
-    pos_text = ""
-    if pos_prompt_id and pos_prompt_id in assembler.workflow:
-        pos_text = assembler.workflow[pos_prompt_id]['inputs'].get('text', '')
-    elif hasattr(assembler, 'ui_values') and isinstance(assembler.ui_values, dict):
-        pos_text = assembler.ui_values.get('positive_prompt') or assembler.ui_values.get('prompt') or ''
-
-    if not pos_text:
-        for node_id, node in assembler.workflow.items():
-            if isinstance(node, dict):
-                cls = node.get('class_type', '')
-                if cls in ['Krea2EditGroundedEncode', 'TextEncodeQwenImageEditPlus', 'CLIPTextEncode']:
-                    t = node.get('inputs', {}).get('prompt') or node.get('inputs', {}).get('text')
-                    if t:
-                        pos_text = t
-                        break
-
-    neg_text = ""
-    if neg_prompt_id and neg_prompt_id in assembler.workflow:
-        neg_text = assembler.workflow[neg_prompt_id]['inputs'].get('text', '')
-    elif hasattr(assembler, 'ui_values') and isinstance(assembler.ui_values, dict):
-        neg_text = assembler.ui_values.get('negative_prompt') or assembler.ui_values.get('neg_prompt') or ''
+    pos_text = prompt_text(assembler, pos_prompt_name, 'positive_prompt')
+    neg_text = prompt_text(assembler, neg_prompt_name, 'negative_prompt')
 
     pos_grounded_id = assembler._get_unique_id()
     pos_grounded_node = assembler._get_node_template("Krea2EditGroundedEncode")
     pos_grounded_node['inputs']['prompt'] = pos_text
-    pos_grounded_node['inputs']['grounding_px'] = 768
+    pos_grounded_node['inputs']['grounding_px'] = options.get('grounding_px', 768)
     pos_grounded_node['inputs']['system_prompt'] = ""
     if clip_connection:
         pos_grounded_node['inputs']['clip'] = clip_connection
@@ -152,7 +130,7 @@ def inject(assembler, chain_definition, chain_items):
     neg_grounded_id = assembler._get_unique_id()
     neg_grounded_node = assembler._get_node_template("Krea2EditGroundedEncode")
     neg_grounded_node['inputs']['prompt'] = neg_text
-    neg_grounded_node['inputs']['grounding_px'] = 768
+    neg_grounded_node['inputs']['grounding_px'] = options.get('grounding_px', 768)
     neg_grounded_node['inputs']['system_prompt'] = ""
     if clip_connection:
         neg_grounded_node['inputs']['clip'] = clip_connection
@@ -169,5 +147,8 @@ def inject(assembler, chain_definition, chain_items):
 
     if neg_prompt_id and neg_prompt_id in assembler.workflow:
         del assembler.workflow[neg_prompt_id]
+
+    assembler.node_map[pos_prompt_name] = pos_grounded_id
+    assembler.node_map[neg_prompt_name] = neg_grounded_id
 
     print(f"Krea2 Identity Edit injector applied with {len(valid_images)} reference image(s). Original CLIPTextEncode nodes removed.")

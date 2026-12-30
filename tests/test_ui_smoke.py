@@ -72,6 +72,14 @@ class UnifiedUiSmokeTests(unittest.TestCase):
         self.assertNotIn("value", updates[15])  # 切任务/模型只改引导，不覆盖用户 Prompt。
         self.assertFalse(updates[1]["visible"])
         self.assertFalse(updates[14]["visible"])
+        args[:4] = ['reference', 'Krea-2-Turbo', 'multi_reference', 'identity']
+        identity_updates = input_update.fn(*args)
+        self.assertTrue(identity_updates[-2]['visible'])
+        self.assertIn('图1放场景', identity_updates[15]['placeholder'])
+        args[:4] = ['img2img', 'Krea-2-Turbo', 'single', 'auto']
+        repaint_updates = input_update.fn(*args)
+        self.assertFalse(repaint_updates[-1]['visible'])
+        self.assertFalse(repaint_updates[-2]['visible'])
         run = next(fn for fn in app.fns.values() if getattr(fn.fn, "__qualname__", "") == "create_unified_run_event.<locals>.execute")
         args = [component.value for component in run.inputs]
         args[0] = "reference"
@@ -99,6 +107,32 @@ class UnifiedUiSmokeTests(unittest.TestCase):
         self.assertEqual(independent["preview"][0][0], "new")
         self.assertIn("当前图片", independent["prompt"]["help"])
         self.assertNotEqual(prompt_guidance("txt2img", "single", edit)["examples"], prompt_guidance("reference", "multi_reference", edit)["examples"])
+        native = input_context('txt2img', 'Krea-2-Turbo', 'single', 'auto', native={
+            'krea2_identity_edit_data': ['scene', 'person']})
+        self.assertIn('场景', native['preview'][0][1])
+        self.assertIn('人物', native['preview'][1][1])
+        self.assertIn('图1放场景', native['prompt']['placeholder'])
+        self.assertFalse(input_context('txt2img', 'Krea-2-Turbo', 'single', 'auto', native={
+            'krea2_identity_edit_data': ['scene'], 'krea2_reference_edit_data': ['style']})['can_run'])
+
+    def test_model_and_filter_changes_preserve_anima_krea_control_types(self):
+        import inspect
+        from ui.events.change_handlers import make_model_change_fn, make_update_fn
+
+        for factory in (make_model_change_fn, make_update_fn):
+            kwargs = {name: ([] if name.endswith(('_types', '_series', '_filepaths')) else None)
+                      for name in inspect.signature(factory).parameters}
+            controls = [object() for _ in range(6)]
+            for name, control in zip(('anima_cn_types', 'anima_cn_series', 'anima_cn_filepaths',
+                                     'krea2_cn_types', 'krea2_cn_series', 'krea2_cn_filepaths'), controls):
+                kwargs[name] = [control]
+            if factory is make_update_fn:
+                kwargs.update(m_comp=object(), cat_comp=object())
+                args = ['ALL', 'ALL', 'circlestone-labs/Anima-Turbo-v1.0']
+            else:
+                args = ['circlestone-labs/Anima-Turbo-v1.0']
+            updates = factory(**kwargs)(*args)
+            self.assertTrue(all(control not in updates for control in controls))
 
     def test_api_reference_legacy_and_batch_execution_use_shared_plan(self):
         from PIL import Image
@@ -113,6 +147,8 @@ class UnifiedUiSmokeTests(unittest.TestCase):
             {"task_type": "txt2img", "chain": [{"injector_type": "qwen_image_edit", "image": red}, {"injector_type": "qwen_image_edit", "image": blue}], "prompt": "图1左，img2右"},
             {"task_type": "img2img", "images": [red, blue], "run_mode": "multi_independent", "prompt": "当前图片转水彩"},
             {"task_type": "img2img", "image": red, "prompt": "图1转水彩"},
+            {"task_type": "reference", "model": "Krea-2-Turbo", "img1": red, "图2": blue,
+             "prompt": "图1左，img2右", "reference_options": {"ref_boost": 6.5, "grounding_px": 512}},
         ]
         for case in cases:
             called = []
@@ -133,8 +169,12 @@ class UnifiedUiSmokeTests(unittest.TestCase):
                 if case["task_type"] in {"reference", "txt2img"}:
                     self.assertEqual(len(called), 1)
                     self.assertEqual(called[0]["positive_prompt"], "image 1左，image 2右")
-                    self.assertEqual([img.getpixel((0, 0)) for img in called[0]["qwen_image_edit_data"]], [(255, 0, 0), (0, 0, 255)])
+                    key = 'krea2_identity_edit_data' if case.get('model') == 'Krea-2-Turbo' else 'qwen_image_edit_data'
+                    self.assertEqual([img.getpixel((0, 0)) for img in called[0][key]], [(255, 0, 0), (0, 0, 255)])
                     self.assertEqual(len(result["image_references"]), 2)
+                    if key == 'krea2_identity_edit_data':
+                        self.assertEqual(result['reference_options'], case['reference_options'])
+                        self.assertEqual(called[0]['reference_options'], case['reference_options'])
                 elif case.get("images"):
                     self.assertEqual(len(called), 2)
                     self.assertEqual([values["img2img_image"].size for values in called], [(32, 32), (48, 32)])

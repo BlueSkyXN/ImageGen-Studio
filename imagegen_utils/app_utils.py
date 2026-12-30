@@ -63,6 +63,7 @@ def save_uploaded_file_with_hash(file_obj: gr.File, target_dir: str) -> str:
 
     temp_path = file_obj.name
 
+    file_size = os.path.getsize(temp_path)
     sha256 = hashlib.sha256()
     with open(temp_path, 'rb') as f:
         for block in iter(lambda: f.read(65536), b''):
@@ -76,7 +77,13 @@ def save_uploaded_file_with_hash(file_obj: gr.File, target_dir: str) -> str:
 
     os.makedirs(target_dir, exist_ok=True)
     if not os.path.exists(dest_path):
-        shutil.copy(temp_path, dest_path)
+        _assert_download_space(file_size, hashed_filename, target_dir)
+        try:
+            shutil.copy(temp_path, dest_path)
+        except Exception:
+            if os.path.exists(dest_path):
+                os.remove(dest_path)
+            raise
         print(f"✅ Saved uploaded file as: {dest_path}")
     else:
         print(f"ℹ️ File already exists (deduplicated): {dest_path}")
@@ -151,6 +158,29 @@ def _hf_remote_file_size(repo_id: str, filename: str) -> int | None:
         # The actual download will surface access/network errors with context.
         print(f"Warning: Could not preflight Hub file size for {repo_id}/{filename}: {exc}")
         return None
+
+
+def _hf_download_with_preflight(repo_id: str, filename: str):
+    """Reuse Hub cache when possible, otherwise reserve disk before download."""
+
+    try:
+        cached_path = hf_hub_download(
+            repo_id=repo_id,
+            filename=filename,
+            token=os.environ.get("HF_TOKEN"),
+            local_files_only=True,
+        )
+    except Exception:
+        cached_path = None
+    if cached_path is not None:
+        return cached_path
+    expected_bytes = _hf_remote_file_size(repo_id, filename)
+    _assert_download_space(expected_bytes, filename, hf_constants.HF_HUB_CACHE)
+    return hf_hub_download(
+        repo_id=repo_id,
+        filename=filename,
+        token=os.environ.get("HF_TOKEN"),
+    )
 
 def get_value_at_index(obj: Union[Sequence, Mapping], index: int) -> Any:
     try:
@@ -229,20 +259,37 @@ def download_file(url: str, save_path: str, api_key: str = None, progress=None, 
 
         response = requests.get(url, stream=True, headers=headers, timeout=15)
         response.raise_for_status()
-        total_size = int(response.headers.get('content-length', 0))
+        try:
+            total_size = int(response.headers.get("content-length", 0) or 0)
+        except (TypeError, ValueError):
+            total_size = 0
+        _assert_download_space(total_size or None, os.path.basename(save_path), os.path.dirname(save_path) or ".")
+        free_bytes = shutil.disk_usage(
+            _existing_disk_path(os.path.dirname(save_path) or ".")
+        ).free
+        reserve_bytes = int(CONFIG.min_free_disk_gb * 1024**3)
 
         with open(save_path, "wb") as f:
             downloaded = 0
             for chunk in response.iter_content(chunk_size=8192):
+                if not chunk:
+                    continue
+                downloaded += len(chunk)
+                if total_size == 0 and downloaded > max(0, free_bytes - reserve_bytes):
+                    raise ValueError("download would consume the reserved free disk space")
                 f.write(chunk)
                 if progress and total_size > 0:
-                    downloaded += len(chunk)
-                    progress(downloaded / total_size, desc=desc)
+                    progress(min(1.0, downloaded / total_size), desc=desc)
         return f"Successfully downloaded: {os.path.basename(save_path)}"
     except Exception as e:
         if os.path.exists(save_path):
             os.remove(save_path)
         return f"Download failed for {os.path.basename(save_path)}: {e}"
+    finally:
+        try:
+            response.close()
+        except (UnboundLocalError, AttributeError):
+            pass
 
 @_download_serialized
 def get_lora_path(source: str, id_or_url: str, civitai_key: str, progress) -> tuple[str | None, str]:
@@ -296,7 +343,7 @@ def get_lora_path(source: str, id_or_url: str, civitai_key: str, progress) -> tu
     elif source == "Hugging Face":
         try:
             if progress: progress(0, desc=f"Downloading {source_name}")
-            cached_path = hf_hub_download(repo_id=repo_id, filename=repo_file_path, token=os.environ.get("HF_TOKEN"))
+            cached_path = _hf_download_with_preflight(repo_id, repo_file_path)
             os.makedirs(LORA_DIR, exist_ok=True)
             os.symlink(cached_path, local_path)
             if progress: progress(1.0, desc=f"Downloaded {source_name}")
@@ -359,7 +406,7 @@ def get_embedding_path(source: str, id_or_url: str, civitai_key: str, progress) 
     elif source == "Hugging Face":
         try:
             if progress: progress(0, desc=f"Downloading {source_name}")
-            cached_path = hf_hub_download(repo_id=repo_id, filename=repo_file_path, token=os.environ.get("HF_TOKEN"))
+            cached_path = _hf_download_with_preflight(repo_id, repo_file_path)
             os.makedirs(EMBEDDING_DIR, exist_ok=True)
             os.symlink(cached_path, local_path)
             if progress: progress(1.0, desc=f"Downloaded {source_name}")
@@ -423,7 +470,7 @@ def get_vae_path(source: str, id_or_url: str, civitai_key: str, progress) -> tup
     elif source == "Hugging Face":
         try:
             if progress: progress(0, desc=f"Downloading {source_name}")
-            cached_path = hf_hub_download(repo_id=repo_id, filename=repo_file_path, token=os.environ.get("HF_TOKEN"))
+            cached_path = _hf_download_with_preflight(repo_id, repo_file_path)
             os.makedirs(VAE_DIR, exist_ok=True)
             os.symlink(cached_path, local_path)
             if progress: progress(1.0, desc=f"Downloaded {source_name}")
@@ -469,29 +516,7 @@ def _ensure_model_downloaded(display_name: str, progress=gr.Progress()):
             if not repo_id:
                 raise ValueError(f"repo_id is missing for HF model '{base_filename}'")
 
-            # Re-link an existing Hub cache entry without requiring extra free
-            # space.  Only preflight when bytes really need to be downloaded.
-            try:
-                cached_path = hf_hub_download(
-                    repo_id=repo_id,
-                    filename=hf_filename,
-                    token=os.environ.get("HF_TOKEN"),
-                    local_files_only=True,
-                )
-            except Exception:
-                cached_path = None
-            if cached_path is None:
-                expected_bytes = _hf_remote_file_size(repo_id, hf_filename)
-                _assert_download_space(
-                    expected_bytes,
-                    base_filename,
-                    hf_constants.HF_HUB_CACHE,
-                )
-                cached_path = hf_hub_download(
-                    repo_id=repo_id,
-                    filename=hf_filename,
-                    token=os.environ.get("HF_TOKEN"),
-                )
+            cached_path = _hf_download_with_preflight(repo_id, hf_filename)
             os.makedirs(dest_dir, exist_ok=True)
             os.symlink(cached_path, dest_path)
             print(f"✅ Symlinked '{cached_path}' to '{dest_path}'")
@@ -505,14 +530,10 @@ def _ensure_model_downloaded(display_name: str, progress=gr.Progress()):
             if not file_info or not file_info.get('downloadUrl'):
                 raise ConnectionError(f"Could not get download URL for Civitai model version ID {model_version_id}")
 
-            expected_bytes = None
-            if file_info.get("sizeKB") is not None:
-                expected_bytes = int(float(file_info["sizeKB"]) * 1024)
-            _assert_download_space(expected_bytes, base_filename, dest_dir)
             status = download_file(
                 file_info['downloadUrl'], dest_path, api_key=os.environ.get("CIVITAI_API_KEY", ""), progress=progress, desc=f"Downloading: {base_filename}"
             )
-            if "Failed" in status:
+            if "failed" in status.casefold():
                 raise ConnectionError(status)
         else:
             raise NotImplementedError(f"Download source '{source}' is not implemented for '{base_filename}'")
@@ -558,7 +579,7 @@ def ensure_controlnet_model_downloaded(filename: str, progress):
                 raise ValueError("repo_id is missing for Hugging Face download.")
 
             progress(0, desc=f"Downloading CN: {filename}")
-            cached_path = hf_hub_download(repo_id=repo_id, filename=repo_filename, token=os.environ.get("HF_TOKEN"))
+            cached_path = _hf_download_with_preflight(repo_id, repo_filename)
             os.makedirs(dest_dir, exist_ok=True)
             os.symlink(cached_path, dest_path)
             print(f"✅ Symlinked ControlNet '{cached_path}' to '{dest_path}'")
@@ -580,7 +601,7 @@ def ensure_controlnet_model_downloaded(filename: str, progress):
                 progress=progress,
                 desc=f"Downloading CN: {filename}"
             )
-            if "Failed" in status:
+            if "failed" in status.casefold():
                 raise ConnectionError(status)
         else:
             raise NotImplementedError(f"Download source '{source}' is not implemented for ControlNets.")
@@ -624,7 +645,7 @@ def ensure_file_downloaded(filename: str, progress=None):
 
             if progress and callable(progress):
                 progress(0, desc=f"Downloading: {filename}")
-            cached_path = hf_hub_download(repo_id=repo_id, filename=repo_filename, token=os.environ.get("HF_TOKEN"))
+            cached_path = _hf_download_with_preflight(repo_id, repo_filename)
             os.makedirs(dest_dir, exist_ok=True)
             os.symlink(cached_path, dest_path)
             print(f"✅ Symlinked '{cached_path}' to '{dest_path}'")
@@ -647,7 +668,7 @@ def ensure_file_downloaded(filename: str, progress=None):
                 progress=progress,
                 desc=f"Downloading: {filename}"
             )
-            if "Failed" in status:
+            if "failed" in status.casefold():
                 raise ConnectionError(status)
         else:
             raise NotImplementedError(f"Download source '{source}' is not implemented for '{filename}'.")

@@ -1,6 +1,7 @@
 """Small checkpoint-level capability guards layered over architecture YAML."""
 
 from __future__ import annotations
+from copy import deepcopy
 
 _EDIT_ONLY_CHAINS = {
     "qwen_image_edit",
@@ -34,3 +35,17 @@ def enabled_chains_for_model(model_name: str) -> list[str]:
         chain for chain in FEATURES_CONFIG.get(model_type, {}).get("enabled_chains", [])
         if supports_chain_for_model(model_name, chain)
     ]
+
+
+def prompt_profile(model_name: str, defaults_config=None) -> dict:
+    """UI 与 API 共用的提示词规则；默认、架构、checkpoint 逐层覆盖。"""
+    from core.settings import MODEL_DEFAULTS_CONFIG, MODEL_TYPE_MAP
+
+    config = MODEL_DEFAULTS_CONFIG if defaults_config is None else defaults_config
+    section = config.get(MODEL_TYPE_MAP.get(model_name), {})
+    profile = {}
+    for entry in (config.get('Default', {}), section.get('_defaults', {}), section.get(model_name, {})):
+        profile.update(deepcopy(entry.get('prompting', {})))
+    profile['auto_translate'] = False
+    profile['auto_expand'] = False
+    return profile

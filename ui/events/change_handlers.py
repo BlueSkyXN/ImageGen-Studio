@@ -110,13 +110,7 @@ def make_update_fn(m_comp, cat_comp, cs_comp, ar_comp, width_comp, height_comp, 
         for f_comp in cn_filepaths:
             updates[f_comp] = filepath
 
-        anima_all_types, anima_default_type, anima_series_choices, anima_default_series, anima_filepath = get_anima_cn_defaults()
-        for t_comp in anima_cn_types:
-            updates[t_comp] = gr.update(choices=anima_all_types, value=anima_default_type)
-        for s_comp in anima_cn_series:
-            updates[s_comp] = gr.update(choices=anima_series_choices, value=anima_default_series)
-        for f_comp in anima_cn_filepaths:
-            updates[f_comp] = anima_filepath
+        # Anima/Krea 的专属控制图配置在 load 初始化，切模型不重置用户已选的类型。
 
         diffsynth_all_types, diffsynth_default_type, diffsynth_series_choices, diffsynth_default_series, diffsynth_filepath = get_diffsynth_cn_defaults(controlnet_key)
         for t_comp in diffsynth_cn_types:
@@ -125,14 +119,6 @@ def make_update_fn(m_comp, cat_comp, cs_comp, ar_comp, width_comp, height_comp, 
             updates[s_comp] = gr.update(choices=diffsynth_series_choices, value=diffsynth_default_series)
         for f_comp in diffsynth_cn_filepaths:
             updates[f_comp] = diffsynth_filepath
-
-        krea2_all_types, krea2_default_type, krea2_series_choices, krea2_default_series, krea2_filepath = get_krea2_cn_defaults()
-        for t_comp in krea2_cn_types:
-            updates[t_comp] = gr.update(choices=krea2_all_types, value=krea2_default_type)
-        for s_comp in krea2_cn_series:
-            updates[s_comp] = gr.update(choices=krea2_series_choices, value=krea2_default_series)
-        for f_comp in krea2_cn_filepaths:
-            updates[f_comp] = krea2_filepath
 
         if ipa_preset and (arch_model_type in ["sdxl", "sd15", "sd35"]):
             config = load_ipadapter_config()
@@ -251,13 +237,7 @@ def make_model_change_fn(cat_comp_ref, cs_comp, ar_comp, width_comp, height_comp
         for f_comp in cn_filepaths:
             updates[f_comp] = filepath
 
-        anima_all_types, anima_default_type, anima_series_choices, anima_default_series, anima_filepath = get_anima_cn_defaults()
-        for t_comp in anima_cn_types:
-            updates[t_comp] = gr.update(choices=anima_all_types, value=anima_default_type)
-        for s_comp in anima_cn_series:
-            updates[s_comp] = gr.update(choices=anima_series_choices, value=anima_default_series)
-        for f_comp in anima_cn_filepaths:
-            updates[f_comp] = anima_filepath
+        # 专属控制图与已选类型一起保留，不能只保留图片却重置模型文件。
 
         diffsynth_all_types, diffsynth_default_type, diffsynth_series_choices, diffsynth_default_series, diffsynth_filepath = get_diffsynth_cn_defaults(controlnet_key)
         for t_comp in diffsynth_cn_types:
@@ -266,14 +246,6 @@ def make_model_change_fn(cat_comp_ref, cs_comp, ar_comp, width_comp, height_comp
             updates[s_comp] = gr.update(choices=diffsynth_series_choices, value=diffsynth_default_series)
         for f_comp in diffsynth_cn_filepaths:
             updates[f_comp] = diffsynth_filepath
-
-        krea2_all_types, krea2_default_type, krea2_series_choices, krea2_default_series, krea2_filepath = get_krea2_cn_defaults()
-        for t_comp in krea2_cn_types:
-            updates[t_comp] = gr.update(choices=krea2_all_types, value=krea2_default_type)
-        for s_comp in krea2_cn_series:
-            updates[s_comp] = gr.update(choices=krea2_series_choices, value=krea2_default_series)
-        for f_comp in krea2_cn_filepaths:
-            updates[f_comp] = krea2_filepath
 
         if ipa_preset and (arch_model_type in ["sdxl", "sd15", "sd35"]):
             config = load_ipadapter_config()

@@ -12,7 +12,7 @@
 | Python | 已适配 | metadata 固定官方 ZeroGPU 支持的 `3.12.12` |
 | ZeroGPU 串行 | 已适配 | 所有入口最终进入单 GPU FIFO 闸门；PK 每模型分别申请 GPU |
 | 多模型显存 | 不支持，且不计划支持 | 磁盘按需缓存；GPU 一次只执行一个模型；模型边界释放 Comfy 状态 |
-| 磁盘 | 有保护，仍需规划 | 下载前检查远端文件大小并预留 3 GB；不自动误删 Hub cache |
+| 磁盘 | 有保护，仍需规划 | Hub 元数据可用时预检大小，HTTP 下载流式监控，并预留 3 GB；不自动误删 Hub cache |
 | 冷启动 | 有缓解 | ComfyUI/custom nodes 固定 commit；metadata 启动上限为 1 小时 |
 | 持久缓存 | 可配置 | Storage Bucket 挂载到 `/home/user/app/models`，同时设置 `HF_HOME` |
 | gated 模型 | 需部署者操作 | 设置 `HF_TOKEN`，且账号须先在各模型页接受条款 |

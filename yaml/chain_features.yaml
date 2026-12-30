@@ -281,11 +281,33 @@ mage_flow_reference_edit:
 krea2_identity_edit:
   chains: krea2_identity_edit
   display_name: "KREA2 Identity Edit"
-  description: "Processed using the lbouaraba/comfyui-krea2edit node. (Krea-2-Turbo recommended, Krea-2-Raw need set ZeroGPU Duration (s) to 120 ) In txt2img mode, adding a single reference image performs an Image Edit, while adding multiple images performs an Image Combine."
+  description: "Krea 身份编辑：单图为待编辑原图；场景+人物双图时，图1必须是场景，图2必须是人物。不能与风格参考链同时使用。"
   supported_tasks:
     - txt2img
   max_count: 2
-  usage_guideline: "Supply reference image as Base64 Data URI or HTTP/HTTPS URL."
+  usage_guideline: "Supply ordered references as Base64 Data URI or HTTP/HTTPS URL. Single image: source to edit. Two-image scene/person composition: image 1 = scene, image 2 = person. Use top-level reference_options for fidelity/grounding controls; do not repeat the built-in identity LoRA in the user LoRA list."
+  image_roles: [scene, person]
+  single_image_role: source_to_edit
+  recommended_max_megapixels: 2.0
+  recommended_presets:
+    - {purpose: most_edits, model: Krea-2-Turbo, steps: 10, cfg: 1.0}
+    - {purpose: removals, model: Krea-2-Raw, steps: 20, cfg: 3.0}
+  workflow_options_schema:
+    type: object
+    additionalProperties: false
+    properties:
+      ref_boost:
+        type: number
+        default: 4.0
+        minimum: 0.0
+        maximum: 20.0
+        description: "身份保真强度：作用于单图或双图中的人物图；4为起点，超过10可能妨碍删除。工作台开放0–20。"
+      grounding_px:
+        type: integer
+        default: 768
+        minimum: 384
+        maximum: 1024
+        description: "视觉编码最长边：通常384–768；更高偏向身份细节，出现分屏/重复主体时降低。工作台开放384–1024。"
   parameters_schema:
     type: object
     properties:
@@ -298,11 +320,15 @@ krea2_identity_edit:
 krea2_style_reference:
   chains: krea2_style_reference
   display_name: "KREA2 Style Reference"
-  description: "(Krea-2-Turbo recommended) Add style reference images to perform style reference editing."
+  description: "Krea 风格参考：各图都是风格样本，不是场景/人物主副图；推荐 Turbo + 1–2 张，Raw 或第3张属于实验性用法。不能与身份参考链同时使用。"
   supported_tasks:
     - txt2img
   max_count: 3
-  usage_guideline: "Supply style reference image as Base64 Data URI or HTTP/HTTPS URL."
+  usage_guideline: "All images are style samples. Describe the final scene, not which input person to preserve. Recommend Krea-2-Turbo with 1–2 images; Raw and the third reference are experimental. The style LoRA is loaded automatically."
+  single_image_role: style
+  image_roles: [style, style, style]
+  recommended_models: [Krea-2-Turbo]
+  recommended_max_images: 2
   parameters_schema:
     type: object
     properties:
@@ -487,6 +513,18 @@ anima_controlnet_lllite:
         minimum: 0.0
         maximum: 2.0
         description: "Control influence strength (0.0 to 2.0)."
+      start_percent:
+        type: number
+        default: 0.0
+        minimum: 0.0
+        maximum: 1.0
+        description: "生效起点；必须小于 end_percent。"
+      end_percent:
+        type: number
+        default: 1.0
+        minimum: 0.0
+        maximum: 1.0
+        description: "生效终点；必须大于 start_percent。"
     required:
       - type
       - series

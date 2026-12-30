@@ -302,6 +302,8 @@ def create_anima_controlnet_lllite_event_handlers(prefix, ui_components):
     cn_filepaths = ui_components[f'anima_controlnet_lllite_filepaths_{prefix}']
     cn_images = ui_components[f'anima_controlnet_lllite_images_{prefix}']
     cn_strengths = ui_components[f'anima_controlnet_lllite_strengths_{prefix}']
+    cn_starts = ui_components[f'anima_controlnet_lllite_start_percents_{prefix}']
+    cn_ends = ui_components[f'anima_controlnet_lllite_end_percents_{prefix}']
 
     count_state = ui_components[f'anima_controlnet_lllite_count_state_{prefix}']
     add_button = ui_components[f'add_anima_controlnet_lllite_button_{prefix}']
@@ -325,13 +327,15 @@ def create_anima_controlnet_lllite_event_handlers(prefix, ui_components):
             cn_rows[c]: gr.update(visible=False),
             cn_images[c]: None,
             cn_strengths[c]: 1.0,
+            cn_starts[c]: 0.0,
+            cn_ends[c]: 1.0,
             add_button: gr.update(visible=True),
             del_button: gr.update(visible=c > 0)
         }
         return updates
 
     add_outputs = [count_state, add_button, del_button] + cn_rows
-    del_outputs = [count_state, add_button, del_button] + cn_rows + cn_images + cn_strengths
+    del_outputs = [count_state, add_button, del_button] + cn_rows + cn_images + cn_strengths + cn_starts + cn_ends
     add_button.click(fn=add_cn_row, inputs=[count_state], outputs=add_outputs, show_progress=False)
     del_button.click(fn=del_cn_row, inputs=[count_state], outputs=del_outputs, show_progress=False)
 

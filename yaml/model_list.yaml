@@ -272,7 +272,7 @@ Checkpoint:
           clip: "qwen_3_06b_base.safetensors"
       - display_name: "motimalu/Kirazuri (Anima)-v3.0"
         components:
-          unet: "hassakuAnima_v1Style.safetensors"
+          unet: "kirazuriAnima_v30AnimaBase1.safetensors"
           vae: "qwen_image_vae.safetensors"
           clip: "qwen_3_06b_base.safetensors"
   NewBie-Image:

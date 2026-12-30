@@ -46,6 +46,7 @@ _CONSTANTS_PATH = os.path.join(_PROJECT_ROOT, 'yaml', 'constants.yaml')
 _MODEL_ARCHITECTURES_PATH = os.path.join(_PROJECT_ROOT, 'yaml', 'model_architectures.yaml')
 _IMAGE_GEN_FEATURES_PATH = os.path.join(_PROJECT_ROOT, 'yaml', 'image_gen_features.yaml')
 _MODEL_DEFAULTS_PATH = os.path.join(_PROJECT_ROOT, 'yaml', 'model_defaults.yaml')
+_CHAIN_FEATURES_PATH = os.path.join(_PROJECT_ROOT, 'yaml', 'chain_features.yaml')
 
 def load_constants_from_yaml(filepath=_CONSTANTS_PATH):
     if not os.path.exists(filepath):
@@ -202,6 +203,7 @@ try:
     ARCHITECTURES_CONFIG = load_architectures_config()
     FEATURES_CONFIG = load_features_config()
     MODEL_DEFAULTS_CONFIG = load_model_defaults()
+    CHAIN_FEATURES_CONFIG = load_features_config(_CHAIN_FEATURES_PATH)
 except Exception as e:
     print(f"FATAL: Could not load constants from YAML. Error: {e}")
     MAX_LORAS, MAX_EMBEDDINGS, MAX_CONDITIONINGS, MAX_CONTROLNETS, MAX_IPADAPTERS = 5, 5, 10, 5, 5
@@ -211,3 +213,4 @@ except Exception as e:
     ARCHITECTURES_CONFIG = {}
     FEATURES_CONFIG = {}
     MODEL_DEFAULTS_CONFIG = {}
+    CHAIN_FEATURES_CONFIG = {}

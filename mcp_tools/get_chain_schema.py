@@ -2,6 +2,7 @@
 
 from .common import _CHAIN_FEATURES_PATH, _load_yaml
 from .error_schema import make_not_found_error, make_validation_error
+from core.reference_inputs import reference_profile
 
 
 def handle_get_chain_schema(chain_type: str) -> dict:
@@ -36,4 +37,5 @@ def handle_get_chain_schema(chain_type: str) -> dict:
         "max_count": chain_data.get("max_count", 1),
         "usage_guideline": chain_data.get("usage_guideline", ""),
         "parameters_schema": chain_data.get("parameters_schema", {}),
+        **reference_profile(resolved),
     }

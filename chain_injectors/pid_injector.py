@@ -1,6 +1,7 @@
 import os
 import yaml
 import random
+from ._conditioning import prompt_text
 
 def load_pid_config():
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -14,6 +15,60 @@ def load_model_config():
     with open(model_list_path, 'r', encoding='utf-8') as f:
         return yaml.safe_load(f) or {}
 
+
+def find_model_architecture(active_model_file, model_config):
+    """Resolve a registered model file to the normalized architecture key."""
+
+    checkpoints = model_config.get("Checkpoint") or model_config.get("Checkpoints") or {}
+    for arch_name, arch_data in checkpoints.items():
+        if not isinstance(arch_data, dict):
+            continue
+        for model_entry in arch_data.get("models", []):
+            if not isinstance(model_entry, dict):
+                continue
+            if model_entry.get("path") == active_model_file:
+                return arch_name.lower().replace(" ", "-").replace(".", "")
+            components = model_entry.get("components", {})
+            if isinstance(components, dict) and active_model_file in components.values():
+                return arch_name.lower().replace(" ", "-").replace(".", "")
+    return None
+
+
+def resolve_pid_settings(architecture, architectures_settings):
+    """Return explicit PiD settings; never silently use another architecture."""
+
+    settings = architectures_settings.get(architecture)
+    if not settings:
+        raise RuntimeError(
+            f"PiD architecture '{architecture}' 未映射，无法安全启用 PiD。"
+        )
+    return settings
+
+
+def build_pid_architecture_settings(pid_config):
+    """Build one validated PiD settings record per declared architecture."""
+
+    pid_items = pid_config.get("PiD", [])
+    if not isinstance(pid_items, list):
+        raise RuntimeError("PiD 配置中的 'PiD' 必须是列表。")
+
+    architectures_settings = {}
+    for item in pid_items:
+        if not isinstance(item, dict):
+            continue
+        settings = {
+            "unet_name": item.get("filepath"),
+            "latent_format": item.get("latent_format"),
+        }
+        architectures = item.get("architectures", [])
+        if not isinstance(architectures, list):
+            continue
+        for architecture in architectures:
+            if isinstance(architecture, str) and architecture:
+                architectures_settings[architecture] = settings
+    return architectures_settings
+
+
 def inject(assembler, chain_definition, chain_items):
     if not chain_items:
         return
@@ -22,31 +77,15 @@ def inject(assembler, chain_definition, chain_items):
     try:
         pid_config = load_pid_config() or {}
     except Exception as e:
-        print(f"Error loading PiD config: {e}")
+        raise RuntimeError(f"无法加载 PiD 配置：{e}") from e
 
-    pid_items = pid_config.get("PiD", [])
-    architectures_settings = {}
-    default_settings = {"unet_name": "pid_flux1_1024_to_4096_4step_mxfp8.safetensors", "latent_format": "flux"}
-
-    for item in pid_items:
-        unet_name = item.get("filepath")
-        latent_format = item.get("latent_format")
-        archs = item.get("architectures", [])
-        for arch in archs:
-            architectures_settings[arch] = {
-                "unet_name": unet_name,
-                "latent_format": latent_format
-            }
-            if arch == "flux1":
-                default_settings = {
-                    "unet_name": unet_name,
-                    "latent_format": latent_format
-                }
+    architectures_settings = build_pid_architecture_settings(pid_config)
 
     ksampler_name = chain_definition.get('ksampler_node', 'ksampler')
     if ksampler_name not in assembler.node_map:
-        print(f"Warning: [PiD Injector] KSampler node '{ksampler_name}' not found. Skipping.")
-        return
+        raise RuntimeError(
+            f"[PiD Injector] 找不到 KSampler 节点 '{ksampler_name}'，无法应用 PiD。"
+        )
 
     original_ksampler_id = assembler.node_map[ksampler_name]
 
@@ -78,13 +117,8 @@ def inject(assembler, chain_definition, chain_items):
                     if not original_neg_prompt_id:
                         original_neg_prompt_id = node_id
 
-    pos_text = ""
-    if original_pos_prompt_id and original_pos_prompt_id in assembler.workflow:
-        pos_text = assembler.workflow[original_pos_prompt_id]['inputs'].get('text', '')
-
-    neg_text = ""
-    if original_neg_prompt_id and original_neg_prompt_id in assembler.workflow:
-        neg_text = assembler.workflow[original_neg_prompt_id]['inputs'].get('text', '')
+    pos_text = prompt_text(assembler, 'pos_prompt', 'positive_prompt')
+    neg_text = prompt_text(assembler, 'neg_prompt', 'negative_prompt')
 
     clip_loader_id = assembler._get_unique_id()
     clip_loader_node = assembler._get_node_template("CLIPLoader")
@@ -121,25 +155,11 @@ def inject(assembler, chain_definition, chain_items):
     if active_model_file:
         try:
             model_config = load_model_config()
-            checkpoints = model_config.get("Checkpoints", {})
-            for arch_name, arch_data in checkpoints.items():
-                models_list = arch_data.get("models", [])
-                for model_entry in models_list:
-                    if model_entry.get('path') == active_model_file:
-                        architecture = arch_name
-                        break
-                    components_dict = model_entry.get('components', {})
-                    if active_model_file in components_dict.values():
-                        architecture = arch_name
-                        break
-                if architecture:
-                    break
+            architecture = find_model_architecture(active_model_file, model_config)
         except Exception as e:
             print(f"Error looking up model architecture in PiD injector: {e}")
 
-        if architecture:
-            architecture = architecture.lower().replace(" ", "-").replace(".", "")
-        else:
+        if not architecture:
             file_lower = active_model_file.lower().replace("-", "").replace("_", "").replace(".", "")
             for arch in sorted(architectures_settings.keys(), key=len, reverse=True):
                 candidates = [arch]
@@ -159,15 +179,19 @@ def inject(assembler, chain_definition, chain_items):
                 if matched:
                     break
 
-    unet_name = default_settings.get("unet_name")
-    latent_format = default_settings.get("latent_format")
-
-    if architecture in architectures_settings:
-        arch_config = architectures_settings[architecture]
-        unet_name = arch_config.get("unet_name", unet_name)
-        latent_format = arch_config.get("latent_format", latent_format)
-    else:
-        print(f"[PiD Injector] Warning: Model architecture '{architecture}' (file: '{active_model_file}') not explicitly mapped. Using default settings.")
+    try:
+        arch_config = resolve_pid_settings(architecture, architectures_settings)
+    except RuntimeError as exc:
+        raise RuntimeError(
+            f"[PiD Injector] Model architecture '{architecture}' (file: '{active_model_file}') "
+            "未配置安全的 PiD 映射。"
+        ) from exc
+    unet_name = arch_config.get("unet_name")
+    latent_format = arch_config.get("latent_format")
+    if not unet_name or not latent_format:
+        raise RuntimeError(
+            f"[PiD Injector] 架构 '{architecture}' 的 PiD 配置缺少 filepath 或 latent_format。"
+        )
 
     pid_pos_id = assembler._get_unique_id()
     pid_pos_node = assembler._get_node_template("PiDConditioning")

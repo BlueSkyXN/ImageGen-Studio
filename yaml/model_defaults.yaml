@@ -5,6 +5,14 @@ Default:
   scheduler: "simple"
   positive_prompt: ""
   negative_prompt: ""
+  prompting:
+    format: natural_language
+    preferred_languages: [en]
+    guidance: "优先用自然语言描述主体、场景、构图和光线；其他语言的效果以具体模型为准。"
+    examples:
+      - "A quiet reading room with pale wooden furniture. Warm afternoon light falls through a large window, wide-angle interior photography."
+      - "A futuristic city at night, with neon lights reflected on wet streets. Low-angle cinematic composition."
+    img2img_example: "A watercolor illustration of the subject in the input image, with the same composition and soft colors."
 
 Krea-2:
   _defaults:
@@ -12,6 +20,10 @@ Krea-2:
     cfg: 3.5
     sampler_name: "euler"
     scheduler: "simple"
+    prompting:
+      format: natural_language
+      preferred_languages: [en]
+      guidance: "以英文自然语言描述为推荐起点，不需要 Anima/Pony 的质量 tags。中文可尝试，但不会自动翻译，也不保证与英文效果一致。"
   "Krea-2-Turbo":
     steps: 8
     cfg: 1.0
@@ -106,6 +118,13 @@ FLUX.2:
 
 ERNIE-Image:
   _defaults:
+    prompting: &chinese_prompting
+      preferred_languages: [zh, en]
+      guidance: "可优先使用中文自然语言；要生成的文字请用引号标明。"
+      examples:
+        - "现代东方客厅，浅木色与米白配色，午后自然光，广角室内摄影"
+        - "未来城市夜景，湿润街道倒影，霓虹灯，低机位，电影概念设计"
+      img2img_example: "当前图片主体的水彩插画，保持原有轮廓与构图，柔和色彩，细腻笔触。"
     steps: 20
     cfg: 4.0
     sampler_name: "euler"
@@ -116,6 +135,7 @@ ERNIE-Image:
 
 Z-Image:
   _defaults:
+    prompting: *chinese_prompting
     steps: 25
     cfg: 4.0
     sampler_name: "euler"
@@ -126,6 +146,7 @@ Z-Image:
 
 Qwen-Image:
   _defaults:
+    prompting: *chinese_prompting
     steps: 20
     cfg: 4.0
     sampler_name: "euler"
@@ -160,12 +181,30 @@ Anima:
     scheduler: "simple"
     positive_prompt: "masterpiece, best quality, score_7, safe. "
     negative_prompt: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia"
+    prompting:
+      format: mixed
+      preferred_languages: [en]
+      guidance: "支持英文 tags、自然语言及混合写法；tags 用小写和空格（score_* 除外），画师名前加 @。纯自然语言建议至少两句；微调版本的触发词以各自模型卡为准。"
+      examples:
+        - "1girl, silver hair, train station, rainy night, upper body, cinematic lighting, detailed illustration"
+        - "An anime girl with silver hair waits at a quiet train station on a rainy night. Soft cinematic light reflects on the platform, detailed illustration."
+      img2img_example: "An anime illustration of the subject in the input image, keeping the same silhouette and composition. Soft watercolor colors and delicate linework."
   "circlestone-labs/Anima-Turbo-v1.0":
     steps: 10
     cfg: 1.0
+  "circlestone-labs/Anima-Aesthetic-v1.1":
+    positive_prompt: "masterpiece, best quality, safe, "
+    negative_prompt: "worst quality, low quality, blurry, jpeg artifacts"
+    prompting:
+      guidance: "支持英文 tags、自然语言及混合；Aesthetic 不推荐正负提示词中的 score_*，不需要质量词，保留 masterpiece / best quality 也可以。"
+      avoid_tokens: ["score_*"]
 
 NewBie-Image:
   _defaults:
+    prompting:
+      format: model_specific
+      preferred_languages: [en]
+      guidance: "遵循该模型的结构化提示词约定，不要直接套用 Anima/Pony 的 tags 模板；下面的自然语言示例只用于描述意图。"
     steps: 20
     cfg: 5.5
     sampler_name: "res_multistep"
@@ -189,6 +228,7 @@ Ovis-Image:
 
 HunyuanImage:
   _defaults:
+    prompting: *chinese_prompting
     steps: 20
     cfg: 3.5
     sampler_name: "euler"
@@ -293,6 +333,10 @@ SD3.5:
 
 SDXL:
   _defaults:
+    prompting:
+      format: mixed
+      preferred_languages: [en]
+      guidance: "支持自然语言与 tags；动漫微调常用英文标签。Pony、Animagine、Illustrious 等质量词不能互相照搬，请按具体 checkpoint 的模型卡选择。"
     steps: 25
     cfg: 7.0
     sampler_name: "euler_ancestral"
@@ -304,6 +348,10 @@ SDXL:
 
 SD1.5:
   _defaults:
+    prompting:
+      format: mixed
+      preferred_languages: [en]
+      guidance: "支持英文 tags 与自然语言；微调模型的质量词和触发词请按具体模型卡选择。"
     steps: 47
     cfg: 7.0
     sampler_name: "euler_ancestral"

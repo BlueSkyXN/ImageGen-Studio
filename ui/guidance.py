@@ -9,7 +9,8 @@ from core.settings import (
     MODEL_TYPE_MAP,
 )
 from imagegen_utils.app_utils import get_model_generation_defaults
-from core.model_capabilities import enabled_chains_for_model
+from core.model_capabilities import enabled_chains_for_model, prompt_profile
+from core.reference_inputs import reference_choices
 
 
 TASK_HELP = {
@@ -79,20 +80,17 @@ def model_hint(model_name: str) -> str:
     if len(features) > 6:
         feature_text += f" 等 {len(features)} 项"
 
-    tag_first_architectures = {"SDXL", "SD1.5", "Anima", "NewBie-Image"}
-    if architecture in tag_first_architectures:
-        language_tip = "更适合英文标签式 Prompt；中文意图可保留，但建议补充英文关键词。"
-    elif architecture in {"Qwen-Image", "Z-Image", "HunyuanImage", "ERNIE-Image"}:
-        language_tip = "可优先直接使用中文自然语言；涉及文字时把具体文字用引号写出。"
-    else:
-        language_tip = "可先用中文自然语言；若构图不稳定，再补充简短英文关键词。"
+    profile = prompt_profile(model_name)
+    format_label = {'mixed': '标签 + 自然语言', 'tags': '标签', 'natural_language': '自然语言', 'model_specific': '模型专属格式'}.get(profile.get('format'), '参照模型卡')
+    languages = ' / '.join(profile.get('preferred_languages', []))
+    language_tip = f"{format_label}（推荐语言：{languages}）。{profile.get('guidance', '')}"
 
     edit_tip = ""
     if "edit" in model_name.lower():
         edit_tip = " 这是编辑向模型，推荐选择“参考图编辑 / 融合”任务。"
 
     return (
-        f"**{architecture} · 推荐参数**：{defaults.get('steps', 20)} 步，"
+        f"**{architecture} · 基础推荐参数**：{defaults.get('steps', 20)} 步，"
         f"CFG {defaults.get('cfg', 1.0)}，{defaults.get('sampler_name', 'euler')} / "
         f"{defaults.get('scheduler', 'simple')}  \n"
         f"**Prompt 建议**：{language_tip}{edit_tip}  \n"
@@ -123,9 +121,10 @@ def recommended_params(model_name: str) -> tuple:
     )
 
 
-def prompt_guidance(task_type: str, mode: str, model_name: str) -> dict:
+def prompt_guidance(task_type: str, mode: str, model_name: str, role: str = 'auto') -> dict:
     reference = task_type == "reference" or mode == "multi_reference"
     independent = mode in {"multi_independent", "multi_model_grid"}
+    profile = prompt_profile(model_name)
     if reference:
         label = "3. 说明每张图的用途和修改要求"
         placeholder = "保留图1的主体，参考图2的背景；写清哪些不变、哪些修改。只有一张图时只写图1。"
@@ -134,14 +133,22 @@ def prompt_guidance(task_type: str, mode: str, model_name: str) -> dict:
             ["保留 img1 的主体，参考 img2 的背景和光线，生成自然融合的新画面。"],
         ]
         help_text = "图1 = img1 = image1，对应有效图片预览顺序；编号统一成 image 1 送入模型。第二条示例需要两张图。"
+        chain = reference_choices(model_name).get(role, {}).get('chain')
+        if chain == 'krea2_identity_edit':
+            placeholder = '单图：描述要修改的内容。场景+人物双图：图1放场景，图2放人物；不要反过来。'
+            examples = [
+                ['Keep the person in img1 and change the background to a white studio.'],
+                ['Place the person from img2 into the scene in 图1, matching its lighting and perspective.'],
+            ]
+            help_text += ' Krea 双图顺序固定为图1场景、图2人物；单图时图1就是待编辑原图。'
+        elif chain == 'krea2_style_reference':
+            placeholder = '参考图都是风格样本；用自然语言描述最终画面，不把图1/图2当作人物和背景组合。'
+            examples = [['A quiet seaside town at sunset, in the style of img1.'],
+                        ['A small cabin in a forest, combining the artistic styles of img1 and img2.']]
+            help_text += ' 各图均为风格参考；推荐 Turbo + 1–2 张，Raw 或第3张为实验性用法。'
     elif task_type == "txt2img":
         label, placeholder = "3. 描述你想要的画面", "主体 + 动作 + 场景 + 构图 + 风格 + 光线"
-        if MODEL_TYPE_MAP.get(model_name) in {"Anima", "SDXL", "SD1.5", "NewBie-Image"}:
-            examples = [["1girl, silver hair, train station, rainy night, upper body, cinematic lighting, detailed illustration"],
-                        ["cityscape, night, neon lights, wet street, reflections, low angle, depth of field"]]
-        else:
-            examples = [["现代东方客厅，浅木色与米白配色，午后自然光，广角室内摄影"],
-                        ["未来城市夜景，湿润街道倒影，霓虹灯，低机位，电影概念设计"]]
+        examples = [[example] for example in profile.get('examples', [])]
         help_text = "描述最终画面；要按图片修改或融合，请选择“参考图编辑 / 融合”。"
     else:
         label, placeholder = "3. 描述修改后的画面", "要保留的主体和构图 + 希望改变的部分；改动大小还受重绘幅度控制"
@@ -152,6 +159,8 @@ def prompt_guidance(task_type: str, mode: str, model_name: str) -> dict:
             "hires_fix": "保留当前图片的主体、配色和构图，提升细节清晰度，避免新增元素。",
         }.get(task_type, "保留当前图片的主体，背景改为纯白。")
         examples = [[example]]
+        if task_type == 'img2img' and profile.get('img2img_example'):
+            examples = [[profile['img2img_example']]]
         help_text = "普通图生图是整体重绘，不等于精确指令编辑；低重绘幅度可能保留你想改变的内容。"
     if independent:
         help_text = "每张源图单独执行，共用同一条提示词；请写“当前图片”，不要用图1/img2跨图引用。需要两图同时参与请选参考图编辑 / 融合。"
