@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import re
+import math
+from copy import deepcopy
 from PIL import Image
 
 from core.model_capabilities import enabled_chains_for_model
 from core.runtime_config import CONFIG
+from core.settings import CHAIN_FEATURES_CONFIG
 
 
 class ImageInputError(ValueError):
@@ -35,7 +38,8 @@ SOURCE_IMAGE_KEYS = {
 # 裸“图”不从构图、地图、草图等常用复合词中截取；保留完整的“参考图 / 图片”别名。
 _REFERENCE = re.compile(
     r"(?:(?<![A-Za-z_./\\-])(?:参考图|图片|(?<![构地蓝位视插草绘截贴])图)|(?<![A-Za-z0-9_./\\-])(?:img|image))[ \t]*([0-9０-９]+)"
-    r"(?![0-9０-９A-Za-z_./\\-])", re.IGNORECASE,
+    # 句号后接空白或位于句末时仍是图片引用；保留 img2.png、img2.1 等文件名。
+    r"(?![0-9０-９A-Za-z_/\\-]|\.(?!\s|$))", re.IGNORECASE,
 )
 _LITERAL = re.compile(r'("[^"\n]*"|“[^”\n]*”|「[^」\n]*」|`[^`\n]*`)')
 
@@ -55,8 +59,57 @@ def reference_choices(model: str) -> dict[str, dict]:
             roles[role] = {
                 "chain": chain, "input_key": key,
                 "max_images": min(limit, CONFIG.max_multi_images, CONFIG.max_reference_images),
+                **reference_profile(chain),
             }
     return roles
+
+
+def reference_profile(chain: str) -> dict:
+    config = CHAIN_FEATURES_CONFIG.get(chain, {})
+    return {key: deepcopy(config[key]) for key in (
+        'description', 'image_roles', 'single_image_role', 'recommended_models',
+        'recommended_max_images', 'recommended_max_megapixels', 'recommended_presets',
+        'workflow_options_schema',
+    ) if key in config}
+
+
+def reference_image_role(chain: str, count: int, index: int) -> str:
+    profile = reference_profile(chain)
+    if count == 1:
+        return profile.get('single_image_role', 'reference')
+    roles = profile.get('image_roles', [])
+    return roles[index - 1] if index <= len(roles) else 'reference'
+
+
+def identity_options_schema() -> dict:
+    return reference_profile('krea2_identity_edit')['workflow_options_schema']
+
+
+def normalize_reference_options(options) -> dict:
+    if not isinstance(options, dict):
+        raise ImageInputError('reference_options 必须是对象。')
+    properties = identity_options_schema()['properties']
+    unknown = set(options) - properties.keys()
+    if unknown:
+        raise ImageInputError(f"未知 reference_options：{', '.join(sorted(map(str, unknown)))}。")
+    normalized = {}
+    for key, value in options.items():
+        spec = properties[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ImageInputError(f'{key} 必须是有限数值。')
+        if spec['type'] == 'integer' and int(value) != value:
+            raise ImageInputError(f'{key} 必须是整数。')
+        if not spec['minimum'] <= value <= spec['maximum']:
+            raise ImageInputError(f"{key} 必须在 {spec['minimum']}–{spec['maximum']} 之间。")
+        normalized[key] = int(value) if spec['type'] == 'integer' else float(value)
+    return normalized
+
+
+def validate_control_window(start, end) -> None:
+    if any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) for value in (start, end)):
+        raise ImageInputError('ControlNet 生效时段必须是有限数值。')
+    if not 0 <= start < end <= 1:
+        raise ImageInputError('ControlNet 生效时段须满足 0 ≤ 起点 < 终点 ≤ 1。')
 
 
 def clear_native_references(values: dict) -> None:
@@ -118,6 +171,17 @@ def prepare_image_bindings(values: dict, *, independent=False) -> None:
         if chain not in enabled:
             values[key] = []
     groups = active_reference_groups(values)
+    if {'krea2_identity_edit', 'krea2_style_reference'} <= groups.keys():
+        raise ImageInputError('多个原生参考链不能混用：Krea 身份参考与风格参考不能同时启用；请清空另一组参考图，或使用上方参考图编辑入口选择一种用途。')
+    options = normalize_reference_options(values.get('reference_options', {}))
+    if options and 'krea2_identity_edit' not in groups:
+        raise ImageInputError('reference_options 仅适用于 Krea 身份参考编辑，不用于风格参考或普通重绘。')
+    values['reference_options'] = options
+    if 'krea2_identity_edit' in groups:
+        values['reference_options'] = {
+            **{key: spec['default'] for key, spec in identity_options_schema()['properties'].items()},
+            **options,
+        }
     task = values.get("task_type")
     if task != "txt2img" and groups:
         raise ImageInputError("原生参考图只能用于参考图编辑 / 融合（API 也兼容 txt2img + chain）；普通重绘不要叠加参考链。")
@@ -139,3 +203,7 @@ def prepare_image_bindings(values: dict, *, independent=False) -> None:
             values.get(key, ""), count, independent=independent, ambiguous=len(groups) > 1,
         )
     values["_image_references"] = image_bindings(count) if len(groups) <= 1 else []
+    if len(groups) == 1:
+        chain = next(iter(groups))
+        for binding in values['_image_references']:
+            binding['role'] = reference_image_role(chain, count, binding['index'])

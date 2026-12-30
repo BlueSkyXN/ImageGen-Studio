@@ -151,22 +151,28 @@ class SdImagePipeline(BasePipeline):
 
         required_models = self.get_required_models(model_display_name=model_display_name)
 
+        if ui_inputs.get('pid_settings', 'OFF') == 'ON' and task_type != 'txt2img':
+            raise gr.Error('PiD 仅支持文生图 / 参考图编辑；普通重绘请关闭 PiD。')
         is_pid_enabled = (ui_inputs.get('pid_settings', 'OFF') == 'ON' and task_type == 'txt2img')
         if is_pid_enabled:
-            import yaml
-            pid_config_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'yaml', 'pid.yaml')
-            pid_unet_name = "pid_flux1_1024_to_4096_4step_mxfp8.safetensors"
             try:
-                with open(pid_config_path, 'r', encoding='utf-8') as f:
-                    pid_config = yaml.safe_load(f) or {}
-                pid_items = pid_config.get("PiD", [])
-                for item in pid_items:
-                    archs = item.get("architectures", [])
-                    if workflow_model_type in archs:
-                        pid_unet_name = item.get("filepath")
-                        break
+                from chain_injectors.pid_injector import (
+                    build_pid_architecture_settings,
+                    load_pid_config,
+                    resolve_pid_settings,
+                )
+
+                pid_settings = resolve_pid_settings(
+                    workflow_model_type,
+                    build_pid_architecture_settings(load_pid_config()),
+                )
+                pid_unet_name = pid_settings.get("unet_name")
+                if not pid_unet_name:
+                    raise RuntimeError("PiD 映射缺少 filepath。")
             except Exception as e:
-                print(f"Error loading PiD config for download: {e}")
+                raise gr.Error(
+                    f"当前模型没有可用的 PiD 资产映射：{e}"
+                ) from e
 
             if pid_unet_name not in required_models:
                 required_models.append(pid_unet_name)

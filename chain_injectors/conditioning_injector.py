@@ -1,3 +1,6 @@
+from ._conditioning import prompt_clip
+
+
 def inject(assembler, chain_definition, chain_items):
     if not chain_items:
         return
@@ -7,7 +10,12 @@ def inject(assembler, chain_definition, chain_items):
     target_node_id = None
     target_input_name = None
 
-    if ksampler_name in assembler.node_map:
+    # 配方指定 Guidance 时，先合并主提示和区域提示，让两者沿用同一引导强度。
+    guidance_id = assembler.node_map.get(chain_definition.get('flux_guidance_node'))
+    if guidance_id and assembler.workflow[guidance_id]['inputs'].get('conditioning'):
+        target_node_id = guidance_id
+        target_input_name = 'conditioning'
+    elif ksampler_name in assembler.node_map:
         ksampler_id = assembler.node_map[ksampler_name]
         if 'positive' in assembler.workflow[ksampler_id]['inputs']:
             target_node_id = ksampler_id
@@ -29,7 +37,7 @@ def inject(assembler, chain_definition, chain_items):
     if clip_node_name not in assembler.node_map:
         print(f"Warning: CLIP source node '{clip_node_name}' for Conditioning chain not found. Skipping.")
         return
-    clip_connection = [assembler.node_map[clip_node_name], int(clip_idx_str)]
+    clip_connection = prompt_clip(assembler, 'pos_prompt', clip_node_name, int(clip_idx_str))
 
     original_positive_connection = assembler.workflow[target_node_id]['inputs'][target_input_name]
 

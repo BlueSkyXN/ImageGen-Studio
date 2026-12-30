@@ -5,6 +5,7 @@ Query the list of available image generation models, with optional filtering by 
 
 from .common import _load_yaml, _MODEL_LIST_PATH, _MODEL_DEFAULTS_PATH, _MODEL_ARCHITECTURES_PATH
 from .error_schema import make_not_found_error
+from core.model_capabilities import prompt_profile
 
 
 def handle_get_model_list(model_architecture: str = None) -> list | dict:
@@ -51,6 +52,8 @@ def handle_get_model_list(model_architecture: str = None) -> list | dict:
             entry = {
                 "name": display_name,
                 "model_architecture": arch_name,
+                "prompting": {key: value for key, value in prompt_profile(display_name, model_defaults).items()
+                              if key in {'format', 'preferred_languages', 'avoid_tokens'}},
             }
             if category:
                 entry["category"] = category

@@ -7,7 +7,10 @@ from core.execution_plan import (
     MODE_MODEL_PK, MODE_MULTI_MODEL_GRID, MODE_MULTI_REFERENCE, MODE_SINGLE,
     available_run_modes, build_execution_plan,
 )
-from core.reference_inputs import ImageInputError, REFERENCE_CHAIN_SPECS, SOURCE_IMAGE_KEYS, reference_choices
+from core.reference_inputs import (
+    ImageInputError, REFERENCE_CHAIN_SPECS, SOURCE_IMAGE_KEYS, reference_choices,
+    identity_options_schema, normalize_reference_options, validate_control_window,
+)
 from core.runtime_config import CONFIG
 
 
@@ -65,6 +68,8 @@ def normalize_image_request(params: dict) -> None:
         raise ImageInputError("extra_models 必须是模型名称列表。")
     if "use_model_defaults" in params and not isinstance(params["use_model_defaults"], bool):
         raise ImageInputError("use_model_defaults 必须是 boolean。")
+    if 'reference_options' in params:
+        params['reference_options'] = normalize_reference_options(params['reference_options'])
 
 
 def validate_image_plan(params: dict) -> None:
@@ -73,8 +78,17 @@ def validate_image_plan(params: dict) -> None:
         "task_type": params["task_type"], "model_display_name": params["model"],
         "positive_prompt": params["prompt"], "negative_prompt": params.get("negative_prompt") or "",
         "seed": params.get("seed", -1), "batch_size": params.get("batch_size", 1),
+        "reference_options": params.get('reference_options', {}),
     }
     task = params["task_type"]
+    pid = params.get('pid') if params.get('pid') is not None else params.get('pid_settings')
+    for item in params.get('chain', []):
+        if item['injector_type'] == 'pid' and pid is None:
+            pid = item.get('enabled', True)
+        if item['injector_type'] == 'anima_controlnet_lllite':
+            validate_control_window(item.get('start_percent', 0.0), item.get('end_percent', 1.0))
+    if str(pid).upper() in {'ON', 'TRUE', '1'} and task not in {'txt2img', 'reference'}:
+        raise ImageInputError('PiD 仅支持文生图 / 参考图编辑；普通重绘请关闭 PiD。')
     if task in SOURCE_IMAGE_KEYS and params.get("image") is not None:
         values[SOURCE_IMAGE_KEYS[task]] = params["image"]
     for item in params.get("chain", []):
@@ -93,7 +107,7 @@ def validate_image_plan(params: dict) -> None:
     if mode != MODE_MULTI_REFERENCE and params.get("reference_role", "auto") != "auto":
         raise ImageInputError("reference_role 只用于 reference / multi_reference。")
     if mode in {MODE_MODEL_PK, MODE_MULTI_MODEL_GRID} and (
-        params.get("chain") or params.get("vae_id") or params.get("pid") or params.get("pid_settings")
+        params.get("chain") or params.get("vae_id") or params.get("pid") or params.get("pid_settings") or params.get('reference_options')
     ):
         raise ImageInputError("模型对比仅使用基础模型，不支持 chain / VAE / PiD 覆盖。")
     build_execution_plan(
@@ -109,7 +123,7 @@ def image_workflow_contract(model: str) -> dict:
     return {
         "reference_supported": bool(roles),
         "reference_roles": {
-            role: {"chain": spec["chain"], "max_images": spec["max_images"]}
+            role: {key: value for key, value in spec.items() if key != 'input_key'}
             for role, spec in roles.items()
         },
         "run_modes_by_task": {
@@ -126,12 +140,15 @@ def image_workflow_contract(model: str) -> dict:
                 "reference_role": {"type": "string", "enum": list(roles) or ["auto"], "default": "auto"},
                 "extra_models": {"type": "array", "items": {"type": "string"}, "description": "Only for model_pk / multi_model_grid; current model is included automatically."},
                 "use_model_defaults": {"type": "boolean", "default": True},
+                "reference_options": identity_options_schema() if 'identity' in roles else {"type": "object", "maxProperties": 0},
             },
             "patternProperties": {r"^(图|img|image)[1-9][0-9]*$": {"type": "string", "description": "Alternative to images; indices must start at 1, be contiguous and unique."}},
         },
         "rules": [
             "Use task_type=reference with images, prompt, width, height for instruction editing / fusion; no native chain needed. Model must support reference.",
             "images order is 1-based: 图1 = img1 = image1. Numbered prompt references become image 1; quoted/backticked text is literal. No auto translation or prompt expansion.",
+            "Read image_roles/single_image_role for the selected reference role. auto selects the first compatible chain; it does not analyze images or prompts. Krea identity and style chains are mutually exclusive.",
+            "reference_options controls Krea identity editing only. Recommended presets are task-specific suggestions, not automatic prompt-based routing; base defaults remain unchanged unless you pass steps/cfg.",
             "Do not mix images, numbered fields, image, or native reference chain. Legacy txt2img + chain and single-image image calls remain supported.",
             "multi_independent / multi_model_grid use one shared prompt per image. Say 当前图片 / the current image; cross-image numbered references are rejected.",
             "Leave steps/cfg/sampler/scheduler omitted to use model defaults. Negative prompts depend on model/CFG and may be unused at CFG=1.",

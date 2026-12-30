@@ -14,7 +14,7 @@ from core.execution_plan import (
 from core.generation_logic import generate_image_wrapper
 from core.runtime_config import CONFIG
 from core.task_scheduler import TaskCancelledError
-from core.reference_inputs import clear_native_references
+from core.reference_inputs import active_reference_groups, clear_native_references, reference_choices
 
 
 _CANCEL_LOCK = threading.Lock()
@@ -181,6 +181,8 @@ def create_unified_run_event(prefix: str, ui_components: dict):
         "_batch_images": ui_components[f"batch_images_{prefix}"],
         "_reference_role": ui_components[f"reference_role_{prefix}"],
         "_pk_model_defaults": ui_components[f"pk_model_defaults_{prefix}"],
+        "_krea_ref_boost": ui_components[f"krea_ref_boost_{prefix}"],
+        "_krea_grounding_px": ui_components[f"krea_grounding_px_{prefix}"],
     }
     run_inputs_map = {key: value for key, value in run_inputs_map.items() if value is not None}
     input_keys = list(run_inputs_map)
@@ -225,6 +227,15 @@ def create_unified_run_event(prefix: str, ui_components: dict):
         run_mode = values.get("_run_mode", "single")
         if task_type != "txt2img" or run_mode != "single":
             clear_native_references(values)
+        if task_type not in {'txt2img', 'reference'}:
+            values['pid_settings'] = 'OFF'
+        reference = task_type == 'reference' or run_mode == MODE_MULTI_REFERENCE
+        role = reference_choices(values['model_display_name']).get(values.get('_reference_role', 'auto'), {})
+        # 切换模型会保留旧控件中的图片；执行和预览只使用当前模型支持的参考组。
+        identity = (role.get('chain') == 'krea2_identity_edit' if reference
+                    else 'krea2_identity_edit' in active_reference_groups(values))
+        options = {'ref_boost': values.pop('_krea_ref_boost'), 'grounding_px': values.pop('_krea_grounding_px')}
+        values['reference_options'] = options if identity else {}
         source_image = values.pop("source_image", None)
         batch_driven = run_mode in {MODE_MULTI_INDEPENDENT, MODE_MULTI_MODEL_GRID}
         if task_type == "img2img" and not batch_driven:

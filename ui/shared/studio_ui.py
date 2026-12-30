@@ -29,6 +29,7 @@ from .ui_components import (
     create_joyai_reference_ui,
     create_krea2_controlnet_ui,
     create_krea2_identity_edit_ui,
+    create_krea2_identity_options_ui,
     create_krea2_reference_edit_ui,
     create_lora_settings_ui,
     create_model_architecture_filter_ui,
@@ -364,6 +365,7 @@ def create_ui() -> dict:
         components.update(create_boogu_edit_ui(prefix))
         components.update(create_reference_image_ui(prefix))
     components[f"native_reference_panel_{prefix}"] = native_reference_panel
+    components.update(create_krea2_identity_options_ui(prefix))
     components.update(create_vae_override_ui(prefix))
     components.update(create_pid_ui(prefix))
 

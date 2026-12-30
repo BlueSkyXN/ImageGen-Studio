@@ -76,20 +76,22 @@ def inject(assembler, chain_definition, chain_items):
         assembler.workflow[pos_prompt_id]['inputs'][image_key] = [scale_id, 0]
         assembler.workflow[neg_prompt_id]['inputs'][image_key] = [scale_id, 0]
 
+    # 区域提示和 ControlNet 已接到采样器，参考图方法要沿用正负两路当前的输出端口。
+    sampler_inputs = assembler.workflow[ksampler_id]['inputs']
     pos_ref_id = assembler._get_unique_id()
     pos_ref_node = create_node(assembler, "FluxKontextMultiReferenceLatentMethod", "Edit Model Reference Method")
     pos_ref_node['inputs']['reference_latents_method'] = "index_timestep_zero"
-    pos_ref_node['inputs']['conditioning'] = [pos_prompt_id, 0]
+    pos_ref_node['inputs']['conditioning'] = sampler_inputs.get('positive') or [pos_prompt_id, 0]
     assembler.workflow[pos_ref_id] = pos_ref_node
 
     neg_ref_id = assembler._get_unique_id()
     neg_ref_node = create_node(assembler, "FluxKontextMultiReferenceLatentMethod", "Edit Model Reference Method")
     neg_ref_node['inputs']['reference_latents_method'] = "index_timestep_zero"
-    neg_ref_node['inputs']['conditioning'] = [neg_prompt_id, 0]
+    neg_ref_node['inputs']['conditioning'] = sampler_inputs.get('negative') or [neg_prompt_id, 0]
     assembler.workflow[neg_ref_id] = neg_ref_node
 
-    assembler.workflow[ksampler_id]['inputs']['positive'] = [pos_ref_id, 0]
-    assembler.workflow[ksampler_id]['inputs']['negative'] = [neg_ref_id, 0]
+    sampler_inputs['positive'] = [pos_ref_id, 0]
+    sampler_inputs['negative'] = [neg_ref_id, 0]
 
     model_sampler_id = assembler.node_map.get(model_sampler_name)
     if not model_sampler_id:
@@ -101,13 +103,13 @@ def inject(assembler, chain_definition, chain_items):
     if model_sampler_id and model_sampler_id in assembler.workflow:
         assembler.workflow[model_sampler_id]['inputs']['shift'] = 3
 
-    current_model_connection = assembler.workflow[ksampler_id]['inputs']['model']
+    current_model_connection = sampler_inputs['model']
     cfg_norm_id = assembler._get_unique_id()
     cfg_norm_node = create_node(assembler, "CFGNorm", "CFGNorm")
     cfg_norm_node['inputs']['strength'] = 1
     cfg_norm_node['inputs']['pre_cfg'] = False
     cfg_norm_node['inputs']['model'] = current_model_connection
     assembler.workflow[cfg_norm_id] = cfg_norm_node
-    assembler.workflow[ksampler_id]['inputs']['model'] = [cfg_norm_id, 0]
+    sampler_inputs['model'] = [cfg_norm_id, 0]
 
     print(f"Qwen-Image Edit injector applied with {len(valid_images)} reference image(s). Connected VAE dynamically.")

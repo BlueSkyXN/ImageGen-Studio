@@ -7,7 +7,7 @@ from typing import Dict, Any, List
 
 from core.settings import INPUT_DIR, MULTIPLIERS_MAP, LORA_DIR, EMBEDDING_DIR, VAE_DIR
 from core.runtime_config import CONFIG
-from core.reference_inputs import REFERENCE_CHAIN_SPECS
+from core.reference_inputs import REFERENCE_CHAIN_SPECS, ImageInputError, validate_control_window
 from imagegen_utils.app_utils import (
     sanitize_filename,
     get_lora_path,
@@ -290,6 +290,10 @@ def process_pipeline_inputs(ui_inputs: Dict[str, Any], progress: gr.Progress, wo
         (cn_images, _, _, cn_strengths, cn_filepaths, cn_starts, cn_ends) = [anima_controlnet_lllite_data[i::7] for i in range(7)]
         for i in range(len(cn_images)):
             if cn_images[i] and cn_strengths[i] > 0 and cn_filepaths[i] and cn_filepaths[i] != "None":
+                try:
+                    validate_control_window(cn_starts[i], cn_ends[i])
+                except ImageInputError as exc:
+                    raise gr.Error(str(exc)) from exc
                 _ensure_model_downloaded(cn_filepaths[i], progress)
                 if not os.path.exists(INPUT_DIR): os.makedirs(INPUT_DIR)
                 cn_temp_path = _temp_png(f"temp_anima_cn_{i}")

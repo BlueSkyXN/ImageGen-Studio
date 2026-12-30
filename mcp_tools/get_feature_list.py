@@ -2,6 +2,7 @@ import os
 from copy import deepcopy
 from .common import _load_yaml, _CHAIN_FEATURES_PATH, _YAML_DIR
 from .error_schema import make_not_found_error
+from core.reference_inputs import reference_profile
 
 
 def _build_feature_entry(chain_name: str, chain_data: dict, include_schema: bool = False) -> dict:
@@ -13,6 +14,7 @@ def _build_feature_entry(chain_name: str, chain_data: dict, include_schema: bool
         "supported_tasks": chain_data.get("supported_tasks", []),
         "max_count": chain_data.get("max_count", 1),
         "usage_guideline": chain_data.get("usage_guideline", ""),
+        **reference_profile(chain_name),
     }
     if include_schema:
         schema = deepcopy(chain_data.get("parameters_schema", {}))

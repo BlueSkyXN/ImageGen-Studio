@@ -174,6 +174,7 @@ def _make_fair_comparison(values: dict[str, Any]) -> None:
     for key in COMPARISON_CHAIN_INPUT_KEYS:
         values[key] = []
     values["pid_settings"] = "OFF"
+    values['reference_options'] = {}
     values["vae_source"] = None
     values["vae_id"] = None
     values["vae_file"] = None

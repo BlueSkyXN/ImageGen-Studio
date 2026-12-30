@@ -204,7 +204,7 @@ Fluxus 与 ImageGen 共享同一 Git 历史，Fluxus 当前版本只调整了品
 - 模型：由 `yaml/model_list.yaml` 驱动，当前包含 30 类架构、92 个显示模型。
 - 扩展：LoRA、ControlNet、IP-Adapter、Embedding、区域提示、多图编辑、VAE、PiD 等。
 - 输出：PNG 内写入生成参数和完整 ComfyUI 工作流元数据。
-- 中文 Prompt：不做隐式翻译或扩写；只统一显式图片编号，模型说明会区分中文自然语言和英文标签型模型。
+- Prompt：不做隐式翻译或扩写；`yaml/model_defaults.yaml` 的 `prompting` 由 UI 与 API 共用，区分自然语言、tags/混合及模型专属格式。Anima 支持英文 tags/自然语言；Aesthetic 不推荐 `score_*`；Krea-2 推荐英文自然语言。
 
 ## 批量、多图与模型 PK
 
@@ -243,7 +243,8 @@ Fluxus 与 ImageGen 共享同一 Git 历史，Fluxus 当前版本只调整了品
 
 - 模型目录包含 92 个可选项，但这不等于 92 个模型可同时驻留。ZeroGPU 应使用按需磁盘缓存 + 单模型顺序执行。
 - Space 默认磁盘是临时盘，重启/重建后缓存可能消失。若需要长期保留模型，可把 Hugging Face Storage Bucket 挂载到 `/home/user/app/models`，并设置 `HF_HOME=/home/user/app/models/.hf-cache`，让权重实体和项目符号链接位于同一持久卷。
-- 下载前会读取远端文件大小并保留默认 3 GB 安全余量；空间不足时会在下载前拒绝，而不是写满磁盘。项目不自动删除 Hub cache，避免误删仍被符号链接引用的模型。
+- Hugging Face 元数据可用时会在下载前读取文件大小；HTTP/Civitai 下载还会在流式写入期间持续检查大小与磁盘余量。默认保留 3 GB，项目不自动删除 Hub cache，避免误删仍被符号链接引用的模型。
+- 上述空间保护覆盖 checkpoint、LoRA、Embedding、VAE、ControlNet 和通用扩展资产（含本地上传）。
 - FLUX、SD3.5、Cosmos 等部分资源可能受访问条款限制。`HF_TOKEN` 所属账号必须先在对应模型页接受条款。
 - 公共 Space 建议精选 4–8 个常用模型，并设置 `IMAGEGEN_MAX_BATCH_SIZE=2`；完整 92 模型目录更适合挂载持久存储的专用部署。
 - ZeroGPU 单次 GPU 申请上限为 120 秒。大模型首次装载、超高分辨率或长采样仍可能超时；PK 会为每个模型分别申请 GPU，而不是占用一个超长租约。
@@ -326,6 +327,14 @@ COMFYUI_PATH=/absolute/path/to/ComfyUI python app.py
 
 推荐流程：`get_task_list()` → `get_model_list()` → `get_model_features(model)` → `run(json_params)` → 轮询 `get_task_status(task_id)`。`get_model_features.image_workflows` 提供具体模型的运行方式、参考用途、图片上限、增量参数 schema 和使用规则；AI 不需要猜 `injector_type`。不传 `steps/cfg/sampler/scheduler` 时服务端沿用模型推荐值，负面提示词是否生效仍取决于模型和 CFG。
 
+模型规则与关键参数：
+- `get_model_features.prompting` 返回格式、推荐语言、示例与禁用建议词；`default_parameter` 是基础生成默认值，不会根据提示词自动切换任务预设。
+- Krea 身份参考：单图为待编辑原图；场景+人物双图必须 **图1场景、图2人物**。`reference_role=auto` 默认选择身份链，不会分析图片内容。
+- Krea 身份高级参数用顶层 `"reference_options": {"ref_boost": 4.0, "grounding_px": 768}`；范围与默认值见 `image_workflows.parameters_schema`，UI 读取同一份 schema。推荐≤2MP；Raw 删除类任务可显式用20步/CFG 3。
+- Krea 风格参考：每张都是风格样本，推荐 Turbo + 1–2 张；Raw / 第3张为实验性能力。身份与风格链不能同时启用；两种内置编辑 LoRA 都自动加载，无需在用户 LoRA 列表重复添加。
+- 风格编码内置与 `TextEncodeKrea2OstrisEdit` 兼容的节点，不增加外部安装依赖；导出到独立 ComfyUI 时可使用作者的 `ostris/ComfyUI-Krea2-Ostris-Edit` 节点包。
+- Anima ControlNet 的 `start_percent/end_percent` 可由 UI/API 设置，须满足 `0 ≤ start < end ≤ 1`；控制图必须先按类型预处理，不计入图N编号。PiD 仅用于文生图/参考编辑，普通重绘不能启用。
+
 编辑两张参考图的 JSON 模板（图片值需替换为实际可访问的 URL 或完整 Base64 Data URI）：
 
 ```json
@@ -383,12 +392,16 @@ print(task["result"])
 
 ## 验证
 
+在仓库根目录使用独立的 Python 3.12 虚拟环境，安装 CPU 测试依赖后即可离线运行：
+
 ```bash
-python -m compileall -q .
-python -m unittest discover -s tests -v
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-test.txt
+python -m tests
 ```
 
-界面烟测在安装 Gradio 后会以 stub ComfyUI 构建完整配置，因此不需要下载模型或占用 GPU；未安装 Gradio 时相关用例会跳过。
+测试模拟资源下载和 ComfyUI 执行，用 Gradio 构建界面配置，无需 GPU、模型或密钥。测试失败、报错、跳过，或未运行资源下载和界面烟测中的任一组，都会返回非零退出码。GitHub Actions 在 PR 和 `main` 源码更新时先用 `python -m compileall -q .` 检查语法，再运行同一测试入口。
 
 ## 目录
 

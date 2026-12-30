@@ -29,6 +29,27 @@ class ImageInputContractTests(unittest.TestCase):
         prompt = 'img1.png /images/img2 myimg3 img4_suffix "图9" “img8” `image7` 「图6」'
         self.assertEqual(normalize_image_references(prompt, 0), prompt)
 
+    def test_period_terminates_a_reference_but_preserves_filenames(self):
+        self.assertEqual(normalize_image_references("Use img1. Then 图２.", 2), "Use image 1. Then image 2.")
+        for literal in ('img2.png', 'img2.1', 'image1.jpeg', '图２.webp', '"img2."', '`img2.`'):
+            self.assertEqual(normalize_image_references(literal, 0), literal)
+        with self.assertRaisesRegex(ExecutionPlanError, "本次只有 1"):
+            normalize_image_references("Use img12.", 1)
+
+    def test_period_does_not_bypass_reference_count_before_queueing(self):
+        prompt = "Use the styles of img1 and img2."
+        values = base_inputs(task_type="reference", positive_prompt=prompt)
+        with self.assertRaisesRegex(ExecutionPlanError, "本次只有 1"):
+            build_execution_plan(values, images=["scene"], reference_role="style")
+        with mock.patch("mcp_tools.run.submit_background") as submit:
+            response = handle_run({
+                "model": "Krea-2-Turbo", "prompt": prompt, "task_type": "reference",
+                "images": ["https://example.invalid/one.png"], "reference_role": "style",
+                "width": 1024, "height": 1024, "async_execution": True,
+            })
+            self.assertEqual(response["error"]["code"], "INVALID_PARAMS")
+            submit.assert_not_called()
+
     def test_chinese_compound_words_are_not_image_aliases(self):
         prompts = (
             "电影感，横向构图16:9，日落风景",

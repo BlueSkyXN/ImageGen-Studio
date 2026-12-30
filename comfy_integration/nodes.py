@@ -18,6 +18,10 @@ def import_custom_nodes() -> None:
 
 import_custom_nodes()
 
+from .krea2_nodes import TextEncodeKrea2OstrisEdit
+
+NODE_CLASS_MAPPINGS.setdefault('TextEncodeKrea2OstrisEdit', TextEncodeKrea2OstrisEdit)
+
 CLIPTextEncode = NODE_CLASS_MAPPINGS['CLIPTextEncode']
 CLIPTextEncodeSDXL = NODE_CLASS_MAPPINGS['CLIPTextEncodeSDXL']
 LoraLoader = NODE_CLASS_MAPPINGS['LoraLoader']

@@ -9,6 +9,7 @@ from core.settings import (
 import yaml
 import os
 from functools import lru_cache
+from core.reference_inputs import identity_options_schema, reference_profile
 from imagegen_utils.app_utils import save_uploaded_file_with_hash
 
 default_model_name = list(MODEL_MAP_CHECKPOINT.keys())[0] if MODEL_MAP_CHECKPOINT else None
@@ -131,7 +132,7 @@ def create_lora_settings_ui(prefix: str):
 
     with gr.Accordion("LoRA 设置", open=False, visible=('lora' in default_enabled_chains)) as lora_accordion:
         components[f'lora_accordion_{prefix}'] = lora_accordion
-        gr.Markdown("💡 Civitai 请填写 **Version ID**，不要填 Model ID；Hugging Face 请填写 `repo_id/文件路径`。")
+        gr.Markdown("💡 Civitai 请填写 **Version ID**，不要填 Model ID；Hugging Face 请填写 `repo_id/文件路径`。LoRA 必须匹配当前底模架构；切模型会保留已选 LoRA，请重新确认兼容性。权重同时作用于模型和文本编码器（若包含对应权重）。Krea 内置编辑 LoRA 无需重复添加。")
         components[f'lora_count_state_{prefix}'] = gr.State(1)
 
         for i in range(MAX_LORAS):
@@ -213,6 +214,7 @@ def create_krea2_controlnet_ui(prefix: str, max_units=MAX_CONTROLNETS):
     with gr.Accordion("Krea2 ControlNet 设置", open=False, visible=('krea2_controlnet' in default_enabled_chains)) as accordion:
         components[key('krea2_controlnet_accordion')] = accordion
         gr.Markdown("💡 由 [facok/comfyui-krea2-controlnet](https://github.com/facok/comfyui-krea2-controlnet) 节点处理。")
+        gr.Markdown('请上传预先生成的深度图（Depth），不是普通参考照片；本程序不会自动做深度预处理。控制图不参与图1/img1编号。')
 
         cn_rows, images, series, types, strengths, filepaths = [], [], [], [], [], []
         components.update({
@@ -255,6 +257,7 @@ def create_anima_controlnet_lllite_ui(prefix: str, max_units=MAX_CONTROLNETS):
 
     with gr.Accordion("Anima ControlNet LLLite 设置", open=False, visible=('anima_controlnet_lllite' in default_enabled_chains)) as accordion:
         components[key('anima_controlnet_lllite_accordion')] = accordion
+        gr.Markdown('控制图需匹配所选类型：Depth深度图、Lineart线稿、Pose姿态、Scribble涂鸦；本程序不自动预处理普通照片。控制图不参与图1/img1编号。')
 
         cn_rows, images, series, types, strengths, filepaths, start_percents, end_percents = [], [], [], [], [], [], [], []
         components.update({
@@ -276,9 +279,9 @@ def create_anima_controlnet_lllite_ui(prefix: str, max_units=MAX_CONTROLNETS):
                     types.append(gr.Dropdown(label="类型", choices=[], interactive=True, allow_custom_value=True))
                     series.append(gr.Dropdown(label="系列", choices=[], interactive=True, allow_custom_value=True))
                     strengths.append(gr.Slider(label="强度", minimum=0.0, maximum=2.0, step=0.05, value=1.0, interactive=True))
-                    with gr.Row(visible=False):
-                        start_percents.append(gr.State(0.0))
-                        end_percents.append(gr.State(1.0))
+                    with gr.Row():
+                        start_percents.append(gr.Slider(0.0, 1.0, value=0.0, step=0.05, label='生效起点'))
+                        end_percents.append(gr.Slider(0.0, 1.0, value=1.0, step=0.05, label='生效终点', info='起点必须小于终点。'))
                     filepaths.append(gr.State(None))
                 cn_rows.append(row)
 
@@ -611,6 +614,7 @@ def create_vae_override_ui(prefix: str):
     with gr.Accordion("替换 VAE", open=False, visible=('vae' in default_enabled_chains)) as vae_accordion:
         components[key('vae_accordion')] = vae_accordion
         gr.Markdown("💡 Civitai 请填写 Version ID；Hugging Face 请填写 `repo_id/文件路径`。")
+        gr.Markdown('VAE 必须匹配当前模型的 latent 格式；Anima 默认使用 Qwen Image VAE，不要替换成 SDXL/FLUX VAE。')
         with gr.Row():
             components[key('vae_source')] = gr.Dropdown(
                 label="VAE 来源",
@@ -763,7 +767,7 @@ def create_pid_ui(prefix: str):
 
     with gr.Accordion("PiD 4× 解码", open=False, visible=('pid' in default_enabled_chains)) as pid_accordion:
         components[key('pid_accordion')] = pid_accordion
-        gr.Markdown("💡 使用 PiD（Pixel Diffusion Decoder）替代 VAE 解码器进行 4× 解码。")
+        gr.Markdown("💡 使用 PiD（Pixel Diffusion Decoder）替代 VAE 解码器进行 4× 解码。仅文生图 / 参考图编辑可用，不用于普通重绘或模型PK。")
         with gr.Row():
             components[key('pid_settings')] = gr.Dropdown(
                 label="PiD 模式",
@@ -774,20 +778,38 @@ def create_pid_ui(prefix: str):
 
     return components
 
+def create_krea2_identity_options_ui(prefix: str):
+    components = {}
+    properties = identity_options_schema()['properties']
+    with gr.Accordion('Krea 身份参考高级参数', open=False, visible=False) as accordion:
+        components[f'krea_identity_options_{prefix}'] = accordion
+        for key, label, step in (
+            ('ref_boost', '身份保真强度', 0.1),
+            ('grounding_px', '视觉编码分辨率（最长边）', 64),
+        ):
+            spec = properties[key]
+            components[f'krea_{key}_{prefix}'] = gr.Slider(
+                spec['minimum'], spec['maximum'], value=spec['default'], step=step,
+                label=label, info=spec['description'],
+            )
+        gr.Markdown('仅身份参考编辑生效。双图场景保真强度固定1，尺寸适配使用 fit；专用LoRA强度固定1。推荐输出≤2MP，GPU时长可保持自动。')
+    return components
+
+
 def create_krea2_identity_edit_ui(prefix: str, max_units=2):
     components = {}
     key = lambda name: f"{name}_{prefix}"
 
     with gr.Accordion("Krea2 身份参考编辑", open=False, visible=('krea2_identity_edit' in default_enabled_chains)) as ref_accordion:
         components[key('krea2_identity_edit_accordion')] = ref_accordion
-        gr.Markdown("💡 建议使用 Krea-2-Turbo；一张参考图用于身份编辑，多张图用于组合。Krea-2-Raw 的复杂任务会自动申请更长 GPU 时长。")
+        gr.Markdown(reference_profile('krea2_identity_edit')['description'])
 
         ref_image_groups = []
         ref_image_inputs = []
         with gr.Row():
             for i in range(max_units):
                 with gr.Column(visible=(i < 1), min_width=160) as img_col:
-                    img_comp = gr.Image(type="pil", label=f"参考图 {i+1}", sources=["upload"], height=150)
+                    img_comp = gr.Image(type="pil", label='图1：单图原图 / 双图场景' if i == 0 else '图2：人物参考', sources=["upload"], height=150)
                     ref_image_groups.append(img_col)
                     ref_image_inputs.append(img_comp)
 
@@ -838,7 +860,7 @@ def create_krea2_reference_edit_ui(prefix: str, max_units=3):
 
     with gr.Accordion("Krea2 风格参考编辑", open=False, visible=('krea2_style_reference' in default_enabled_chains)) as ref_accordion:
         components[key('krea2_reference_edit_accordion')] = ref_accordion
-        gr.Markdown("💡 建议使用 Krea-2-Turbo；添加参考图后可按其风格编辑画面。")
+        gr.Markdown(reference_profile('krea2_style_reference')['description'])
 
         ref_image_groups = []
         ref_image_inputs = []

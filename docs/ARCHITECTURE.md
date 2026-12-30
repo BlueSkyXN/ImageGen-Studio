@@ -29,6 +29,7 @@ Fluxus 是 ImageGen 的直接 fork，并共享模型注册表、ComfyUI 执行�
 - 架构/分类筛选时，当前模型若仍有效则保持不变。
 - 切模型会更新推荐步数、CFG、Sampler、Scheduler 和兼容扩展，但不会改写正面或负面 Prompt。
 - Pipeline 在提交前再次过滤不兼容扩展，避免隐藏旧状态进入工作流。
+- MCP 边界会在入队前拒绝未知或不兼容的扩展；Pipeline 的过滤仅用于清除 UI 切换后残留的隐藏状态。
 
 ## 并发边界
 
@@ -40,6 +41,15 @@ Fluxus 是 ImageGen 的直接 fork，并共享模型注册表、ComfyUI 执行�
 - “取消排队”会取消 Gradio 等待任务；内部 GPU 闸门会轮询取消标记并跳过对应票据；模型准备完成后和进入 GPU 前还会再次检查。已开始采样的任务目前不能强制中断。
 
 Gradio 与 MCP 各自保留有界入口，最后在 Pipeline 的公平 GPU 闸门汇合。它们不是同一个可观测队列，因此网页排队位置只表示 Gradio 侧等待情况；FIFO 闸门负责避免已经到达 Pipeline 的任一来源长期饥饿，并保证共享 ComfyUI 运行时一次只执行一个任务。
+
+当前 FIFO 闸门保守地覆盖整个 Pipeline run，包括模型准备、输入预处理、工作流装配和 GPU 执行，而不只覆盖采样阶段。这样能保护进程级 ComfyUI 状态，但长时间首次下载也会占住该闸门；只有在真实排队数据证明必要后，才应拆分准备阶段和 GPU 临界区。
+
+## 配置与装配完整性
+
+- `embedding` 是明确的 preparation-only 能力：它负责准备文件并修改 Prompt，不对应动态 injector；其他暂时缺少 injector 的能力保持兼容跳过。
+- Recipe import 默认为必需；只有显式写成 `{path: ..., optional: true}` 的 partial 才允许缺失。
+- Recipe 中未命中的可选节点参数、`ui_map`、连接和扩展配置保持兼容跳过；缺失的必需 import 仍显式报错。
+- PiD 必须通过模型注册表解析到 `yaml/pid.yaml` 中的显式架构映射；未映射架构不能回退使用另一架构的 PiD 模型。
 
 ## 批量与 PK 编排
 

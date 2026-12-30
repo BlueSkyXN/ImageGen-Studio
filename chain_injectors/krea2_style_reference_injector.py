@@ -1,5 +1,6 @@
 import os
 from imagegen_utils.app_utils import ensure_file_downloaded
+from ._conditioning import prompt_clip, prompt_text
 
 def create_node(assembler, class_type, title):
     try:
@@ -65,12 +66,7 @@ def inject(assembler, chain_definition, chain_items):
                 vae_connection = [node_id, 0]
                 break
 
-    clip_connection = None
-    if clip_loader_name in assembler.node_map:
-        clip_connection = [assembler.node_map[clip_loader_name], 0]
-    elif pos_prompt_name in assembler.node_map:
-        pos_id = assembler.node_map[pos_prompt_name]
-        clip_connection = assembler.workflow[pos_id]['inputs'].get('clip')
+    clip_connection = prompt_clip(assembler, pos_prompt_name, clip_loader_name)
 
     scaled_image_ids = []
     for i, img_filename in enumerate(valid_images):
@@ -79,14 +75,8 @@ def inject(assembler, chain_definition, chain_items):
         load_node['inputs']['image'] = img_filename
         assembler.workflow[load_id] = load_node
 
-        scale_id = assembler._get_unique_id()
-        scale_node = create_node(assembler, "ImageScaleToTotalPixels", f"Scale Reference {i+1}")
-        scale_node['inputs']['upscale_method'] = "nearest-exact"
-        scale_node['inputs']['megapixels'] = 1
-        scale_node['inputs']['resolution_steps'] = 1
-        scale_node['inputs']['image'] = [load_id, 0]
-        assembler.workflow[scale_id] = scale_node
-        scaled_image_ids.append(scale_id)
+        # 编码节点分别限制 VL / VAE 尺寸；不先放大小图再缩小。
+        scaled_image_ids.append(load_id)
 
     lora_loader_id = assembler._get_unique_id()
     lora_loader_node = create_node(assembler, "LoraLoaderModelOnly", "Load LoRA (Krea2 Style Reference)")
@@ -100,30 +90,11 @@ def inject(assembler, chain_definition, chain_items):
     pos_prompt_id = assembler.node_map.get(pos_prompt_name)
     neg_prompt_id = assembler.node_map.get(neg_prompt_name)
 
-    pos_text = ""
-    if pos_prompt_id and pos_prompt_id in assembler.workflow:
-        pos_text = assembler.workflow[pos_prompt_id]['inputs'].get('text', '')
-    elif hasattr(assembler, 'ui_values') and isinstance(assembler.ui_values, dict):
-        pos_text = assembler.ui_values.get('positive_prompt') or assembler.ui_values.get('prompt') or ''
-
-    if not pos_text:
-        for node_id, node in assembler.workflow.items():
-            if isinstance(node, dict):
-                cls = node.get('class_type', '')
-                if cls in ['Krea2EditGroundedEncode', 'TextEncodeQwenImageEditPlus', 'CLIPTextEncode']:
-                    t = node.get('inputs', {}).get('prompt') or node.get('inputs', {}).get('text')
-                    if t:
-                        pos_text = t
-                        break
-
-    neg_text = ""
-    if neg_prompt_id and neg_prompt_id in assembler.workflow:
-        neg_text = assembler.workflow[neg_prompt_id]['inputs'].get('text', '')
-    elif hasattr(assembler, 'ui_values') and isinstance(assembler.ui_values, dict):
-        neg_text = assembler.ui_values.get('negative_prompt') or assembler.ui_values.get('neg_prompt') or ''
+    pos_text = prompt_text(assembler, pos_prompt_name, 'positive_prompt')
+    neg_text = prompt_text(assembler, neg_prompt_name, 'negative_prompt')
 
     pos_encode_id = assembler._get_unique_id()
-    pos_encode_node = create_node(assembler, "TextEncodeQwenImageEditPlus", "TextEncodeQwenImageEditPlus (Positive)")
+    pos_encode_node = create_node(assembler, "TextEncodeKrea2OstrisEdit", "Krea2 Style Encode (Positive)")
     pos_encode_node['inputs']['prompt'] = pos_text
     if clip_connection:
         pos_encode_node['inputs']['clip'] = clip_connection
@@ -134,7 +105,7 @@ def inject(assembler, chain_definition, chain_items):
     assembler.workflow[pos_encode_id] = pos_encode_node
 
     neg_encode_id = assembler._get_unique_id()
-    neg_encode_node = create_node(assembler, "TextEncodeQwenImageEditPlus", "TextEncodeQwenImageEditPlus (Negative)")
+    neg_encode_node = create_node(assembler, "TextEncodeKrea2OstrisEdit", "Krea2 Style Encode (Negative)")
     neg_encode_node['inputs']['prompt'] = neg_text
     if clip_connection:
         neg_encode_node['inputs']['clip'] = clip_connection
@@ -164,5 +135,8 @@ def inject(assembler, chain_definition, chain_items):
 
     if neg_prompt_id and neg_prompt_id in assembler.workflow:
         del assembler.workflow[neg_prompt_id]
+
+    assembler.node_map[pos_prompt_name] = pos_encode_id
+    assembler.node_map[neg_prompt_name] = neg_encode_id
 
     print(f"Krea2 Style Reference Edit injector applied with {len(valid_images)} reference image(s). Original CLIPTextEncode nodes replaced.")

@@ -139,7 +139,6 @@ lumina:
   - embedding
   - conditioning
   - vae
-  - pid
 
 hidream-o1:
   enabled_chains:

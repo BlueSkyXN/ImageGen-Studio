@@ -416,6 +416,7 @@ def _execute_imagegen_pipeline(task_id: str, params: dict):
             "batch_size": params.get("batch_size", 1),
             "zero_gpu_duration": params.get("zero_gpu_duration"),
             "denoise": params.get("denoise", 1.0),
+            "reference_options": params.get("reference_options", {}),
         }
 
         if task_type in {"img2img", "inpaint", "outpaint", "hires_fix"}:
@@ -832,6 +833,7 @@ def _execute_imagegen_pipeline(task_id: str, params: dict):
                     seed=values.get("seed"), width=values.get("width"), height=values.get("height"),
                     effective_prompt=values.get("positive_prompt", ""),
                     image_references=values.get("_image_references", []),
+                    reference_options=values.get('reference_options', {}),
                 )
 
         output, summary = execute_generation_plan(plan, generate, progress=DummyProgress())
@@ -891,6 +893,7 @@ def _execute_imagegen_pipeline(task_id: str, params: dict):
                 "execution_time_seconds": execution_time,
                 "effective_prompt": ui_inputs.get("positive_prompt", ""),
                 "image_references": ui_inputs.get("_image_references", []),
+                "reference_options": ui_inputs.get('reference_options', {}),
                 "captions": captions,
                 "jobs": jobs,
                 "partial_success": any(job["status"] == "failed" for job in jobs),

@@ -3,7 +3,8 @@
 import gradio as gr
 
 from core.execution_plan import available_run_modes
-from core.reference_inputs import active_reference_groups, reference_choices
+from core.reference_inputs import active_reference_groups, reference_choices, reference_image_role, reference_profile
+from core.model_capabilities import enabled_chains_for_model
 from ui.guidance import prompt_guidance, task_help
 
 
@@ -17,7 +18,7 @@ REFERENCE_COMPONENTS = {
     "boogu_edit_data": "all_boogu_edit_components_flat",
     "reference_image_data": "all_reference_image_components_flat",
 }
-ROLE_LABELS = {"auto": "自动匹配模型能力", "identity": "人物 / 身份参考", "style": "风格参考"}
+ROLE_LABELS = {"auto": "模型默认用途（Krea 为身份参考）", "identity": "人物 / 身份参考", "style": "风格参考"}
 RUN_LABELS = {"img2img": "开始重绘", "inpaint": "开始局部重绘", "outpaint": "开始扩图", "hires_fix": "开始高清修复"}
 
 
@@ -34,6 +35,7 @@ def input_context(task, model, mode, role, files=None, source=None, native=None)
     roles = reference_choices(model)
     selected_role = role if role in roles else "auto"
     info = roles.get(selected_role)
+    groups = {}
     pictures = []
     if uses_files:
         pictures = [(getattr(value, "name", value), "") for value in (files or [])]
@@ -43,10 +45,16 @@ def input_context(task, model, mode, role, files=None, source=None, native=None)
         groups = active_reference_groups({"model_display_name": model, **(native or {})})
         pictures = [(value, chain) for chain, values in groups.items() for value in values]
 
+    chain = info['chain'] if reference and info else (next(iter(groups)) if len(groups) == 1 else None)
+    role_names = {'scene': '场景', 'person': '人物', 'style': '风格样本', 'source_to_edit': '待编辑原图'}
     preview = [
         (value, f"输入 {i}（单独处理）" if independent else f"图{i} / img{i}" + (f" · {chain}" if chain else ""))
         for i, (value, chain) in enumerate(pictures, 1)
     ]
+    if chain:
+        preview = [(value, label + (' · ' + role_names[image_role] if image_role in role_names else ''))
+                   for i, (value, label) in enumerate(preview, 1)
+                   for image_role in [reference_image_role(chain, len(preview), i)]]
     if reference:
         hint = (
             f"**本次有效参考图：{len(pictures)} 张 / 上限 {info['max_images']} 张**。"
@@ -58,17 +66,33 @@ def input_context(task, model, mode, role, files=None, source=None, native=None)
     elif independent:
         hint = f"**本次输入：{len(pictures)} 张**。逐张处理、共用提示词，不会让某张图参考其他图片。"
     else:
-        hint = f"**本次有效图片：{len(pictures)} 张**。" + (
+        hint = f"**本次有效主图 / 参考图：{len(pictures)} 张**。" + (
             "图片编号按预览为准，空槽位不编号。" if pictures else "没有参考图；需要编辑素材时选择“参考图编辑 / 融合”。"
         )
     if pk:
         hint += " 模型 PK 仅比较基础模型，忽略高级扩展 / VAE / PiD；Prompt、尺寸、种子共用。"
+    elif any(name in enabled_chains_for_model(model) for name in ('controlnet', 'anima_controlnet_lllite', 'krea2_controlnet', 'diffsynth_controlnet')):
+        hint += ' ControlNet 控制图单独生效，不计入这里的图N编号；上传前需按类型预处理。'
+    if chain:
+        profile = reference_profile(chain)
+        hint += ' ' + profile.get('description', '')
+        if chain == 'krea2_identity_edit':
+            purposes = {'most_edits': '常规编辑', 'removals': '删除类任务'}
+            presets = '；'.join(f"{item['model']} {purposes.get(item['purpose'], item['purpose'])}：{item['steps']}步/CFG {item['cfg']}"
+                               for item in profile.get('recommended_presets', []))
+            hint += f" 推荐输出≤{profile['recommended_max_megapixels']:g}MP。{presets}。专用LoRA自动加载，无需重复添加。"
+    conflict = {'krea2_identity_edit', 'krea2_style_reference'} <= groups.keys()
+    if conflict:
+        hint += ' **身份与风格参考不能同时启用，请清空其中一组。**'
+    prompt_role = ('identity' if chain == 'krea2_identity_edit' else 'style') if chain in {'krea2_identity_edit', 'krea2_style_reference'} else selected_role
     return {
         "mode": selected, "choices": choices, "role": selected_role, "roles": roles,
         "reference": reference, "independent": independent, "pk": pk,
         "files": uses_files, "native": native_visible, "preview": preview, "hint": hint,
-        "can_run": not reference or bool(info),
-        "prompt": prompt_guidance(task, selected, model),
+        "can_run": (not reference or bool(info)) and not conflict,
+        "prompt": prompt_guidance('reference' if groups else task, selected, model, prompt_role),
+        "identity_options": not pk and (chain == 'krea2_identity_edit' or (native_visible and 'identity' in roles and not groups)),
+        "pid_available": not pk and task in {'txt2img', 'reference'} and 'pid' in enabled_chains_for_model(model),
     }
 
 
@@ -113,6 +137,7 @@ def attach_input_events(prefix, components, demo):
             gr.update(label=prompt["label"], placeholder=prompt["placeholder"]),
             prompt["help"], gr.update(samples=prompt["examples"]),
             state["hint"], gr.update(value=state["preview"], visible=bool(state["preview"])),
+            gr.update(visible=state['identity_options']), gr.update(visible=state['pid_available']),
         )
 
     outputs = [component(name) for name in (
@@ -120,6 +145,7 @@ def attach_input_events(prefix, components, demo):
         "outpaint_panel", "hires_panel", "size_panel", "run", "run_mode", "reference_role",
         "pk_models", "batch_images", "pk_model_defaults", "native_reference_panel",
         "prompt", "prompt_help", "prompt_examples", "input_hint", "input_preview",
+        "krea_identity_options", "pid_accordion",
     )]
     gr.on(
         triggers=[value.change for value in inputs], fn=update, inputs=inputs, outputs=outputs,
