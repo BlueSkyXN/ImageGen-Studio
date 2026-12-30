@@ -77,3 +77,34 @@ class WorkflowConnectionTests(unittest.TestCase):
                     for i, filename in enumerate(refs, 1):
                         scale = self.source(prompt[f"image{i}"], "ImageScaleToTotalPixels")
                         self.assertEqual(self.source(scale["image"], "LoadImage")["image"], filename)
+
+    def test_flux1_and_hidream_loras_chain_model_and_all_prompt_encoders(self):
+        second = {"lora_name": "second.safetensors", "strength_model": 0.4, "strength_clip": 0.4}
+        for model, (_, _, arch, _, _) in MODEL_MAP_CHECKPOINT.items():
+            if arch not in {"FLUX.1", "HiDream-I1"}:
+                continue
+            for task in ("txt2img", "img2img"):
+                with self.subTest(model=model, task=task):
+                    extra = {}
+                    if arch == "FLUX.1":
+                        extra = {"controlnet_chain": [CONTROL],
+                                 "flux1_ipadapter_chain": [{"image": "style.png", "weight": 0.5}]}
+                    sampler = self.assemble(model, task, lora_chain=[LORA, second], conditioning_chain=[REGION], **extra)
+                    wrapper = "ApplyIPAdapterFlux" if arch == "FLUX.1" else "ModelSamplingSD3"
+                    model_link = self.source(sampler["model"], wrapper)["model"]
+                    clip_link = [model_link[0], 1]
+                    prompts = [n["inputs"] for n in self.graph.values() if n["class_type"] == "CLIPTextEncode"]
+                    self.assertCountEqual([p["text"] for p in prompts], ["landscape", "blurry", "flowers"])
+                    for prompt in prompts:
+                        self.assertEqual(prompt["clip"], clip_link)
+                    for expected in (second, LORA):
+                        loader = self.source(model_link, "LoraLoader")
+                        self.assertIs(self.source(clip_link, "LoraLoader", 1), loader)
+                        self.assertEqual({key: loader[key] for key in expected}, expected)
+                        model_link, clip_link = loader["model"], loader["clip"]
+                    self.assertEqual(model_link, [self.ids["unet_loader"], 0])
+                    self.assertEqual(clip_link, [self.ids["clip_loader"], 0])
+                    if task == "img2img":
+                        latent = self.source(sampler["latent_image"], "RepeatLatentBatch")
+                        encoded = self.source(latent["samples"], "VAEEncode")
+                        self.assertEqual(self.source(encoded["pixels"], "LoadImage")["image"], "source.png")
