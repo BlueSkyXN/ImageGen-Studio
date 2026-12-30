@@ -108,3 +108,39 @@ class WorkflowConnectionTests(unittest.TestCase):
                         latent = self.source(sampler["latent_image"], "RepeatLatentBatch")
                         encoded = self.source(latent["samples"], "VAEEncode")
                         self.assertEqual(self.source(encoded["pixels"], "LoadImage")["image"], "source.png")
+
+    def test_flux2_and_z_image_regions_keep_references_controls_and_lora(self):
+        for model, (_, _, arch, _, _) in MODEL_MAP_CHECKPOINT.items():
+            if arch not in {"FLUX.2", "FLUX.2-KV", "Z-Image"}:
+                continue
+            for task in ("txt2img", "img2img"):
+                with self.subTest(model=model, task=task):
+                    extra = {}
+                    if arch == "Z-Image":
+                        extra["diffsynth_controlnet_chain"] = [CONTROL]
+                    elif task == "txt2img":
+                        extra["reference_latent_chain"] = ["scene.png"]
+                    sampler = self.assemble(model, task, lora_chain=[LORA], conditioning_chain=[REGION], **extra)
+                    combined = self.source(sampler["positive"], "ConditioningCombine")
+                    area = self.source(combined["conditioning_2"], "ConditioningSetArea")
+                    encoded = self.source(area["conditioning"], "CLIPTextEncode")
+                    self.assertEqual(encoded["text"], REGION["prompt"])
+                    for key in ("x", "y", "width", "height", "strength"):
+                        self.assertEqual(area[key], REGION[key])
+                    positive, negative = combined["conditioning_1"], sampler["negative"]
+                    if "reference_latent_chain" in extra:
+                        pos_ref = self.source(positive, "ReferenceLatent")
+                        neg_ref = self.source(negative, "ReferenceLatent")
+                        self.assertEqual(pos_ref["latent"], neg_ref["latent"])
+                        positive, negative = pos_ref["conditioning"], neg_ref["conditioning"]
+                    self.assertEqual(positive, [self.ids["pos_prompt"], 0])
+                    self.assertEqual(negative, [self.ids["neg_prompt"], 0])
+                    model_link = sampler["model"]
+                    if arch == "FLUX.2-KV":
+                        model_link = self.source(model_link, "FluxKVCache")["model"]
+                    elif arch == "Z-Image":
+                        patch = self.source(model_link, "ModelSamplingAuraFlow")["model"]
+                        control = self.source(patch, "QwenImageDiffsynthControlnet")
+                        self.assertEqual(self.source(control["image"], "LoadImage")["image"], CONTROL["image"])
+                        model_link = control["model"]
+                    self.assertIs(self.source(model_link, "LoraLoader"), self.source(encoded["clip"], "LoraLoader", 1))
