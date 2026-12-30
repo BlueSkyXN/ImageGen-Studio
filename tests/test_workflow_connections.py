@@ -18,6 +18,8 @@ CONTROL = {"control_net_name": "union.safetensors", "image": "depth.png", "stren
 
 def _node_template(kind):
     inputs = dict.fromkeys(LORA) if kind == "LoraLoader" else {}
+    if kind == "FluxGuidance":
+        inputs["guidance"] = None
     return {"class_type": kind, "inputs": inputs, "_meta": {}}
 
 
@@ -144,3 +146,22 @@ class WorkflowConnectionTests(unittest.TestCase):
                         self.assertEqual(self.source(control["image"], "LoadImage")["image"], CONTROL["image"])
                         model_link = control["model"]
                     self.assertIs(self.source(model_link, "LoraLoader"), self.source(encoded["clip"], "LoraLoader", 1))
+
+    def test_regions_use_declared_positive_guidance_and_leave_negative_unchanged(self):
+        for model in ("flux1-krea-dev", "meituan-longcat/LongCat-Image", "circlestone-labs/Anima-Turbo-v1.0"):
+            with self.subTest(model=model):
+                sampler = self.assemble(model, conditioning_chain=[REGION], guidance=6.5)
+                positive, negative = sampler["positive"], sampler["negative"]
+                if model == "flux1-krea-dev":
+                    guidance = self.source(positive, "FluxGuidance")
+                    self.assertEqual(guidance["guidance"], 6.5)
+                    positive = guidance["conditioning"]
+                elif model == "meituan-longcat/LongCat-Image":
+                    self.assertEqual(positive, [self.ids["flux_guidance_pos"], 0])
+                    self.assertEqual(negative, [self.ids["flux_guidance_neg"], 0])
+                    positive = self.source(positive, "FluxGuidance")["conditioning"]
+                    negative = self.source(negative, "FluxGuidance")["conditioning"]
+                combined = self.source(positive, "ConditioningCombine")
+                self.assertEqual(combined["conditioning_1"], [self.ids["pos_prompt"], 0])
+                self.source(combined["conditioning_2"], "ConditioningSetArea")
+                self.assertEqual(negative, [self.ids["neg_prompt"], 0])
