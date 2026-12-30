@@ -392,12 +392,16 @@ print(task["result"])
 
 ## 验证
 
+在仓库根目录使用独立的 Python 3.12 虚拟环境，安装 CPU 测试依赖后即可离线运行：
+
 ```bash
-python -m compileall -q .
-python -m unittest discover -s tests -v
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-test.txt
+python -m tests
 ```
 
-界面烟测在安装 Gradio 后会以 stub ComfyUI 构建完整配置，因此不需要下载模型或占用 GPU；未安装 Gradio 时相关用例会跳过。
+测试模拟资源下载和 ComfyUI 执行，用 Gradio 构建界面配置，无需 GPU、模型或密钥。测试失败、报错、跳过，或未运行资源下载和界面烟测中的任一组，都会返回非零退出码。GitHub Actions 在 PR 和 `main` 源码更新时先用 `python -m compileall -q .` 检查语法，再运行同一测试入口。
 
 ## 目录
 

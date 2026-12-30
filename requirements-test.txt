@@ -1,0 +1,5 @@
+# 仅列出 requirements.txt 中运行 CPU 回归所需的依赖。
+gradio[mcp]==5.50.0
+pyyaml
+Pillow
+requests
