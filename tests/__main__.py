@@ -4,6 +4,7 @@ import ipaddress
 import os
 import sys
 import unittest
+from importlib import import_module
 from importlib.util import find_spec
 
 
@@ -52,8 +53,17 @@ def main():
             missing.append(name)
     if missing:
         sys.exit(f"缺少模块 {', '.join(missing)}，请运行 python -m pip install -r requirements-test.txt")
+    # 现有测试使用本地处理函数，不一定会加载 Gradio 的 MCP 依赖。
+    try:
+        import_module("mcp")
+    except Exception as exc:
+        raise SystemExit(f"无法导入 mcp（{type(exc).__name__}），请检查 requirements-test.txt 中的测试依赖。") from None
 
-    suite = unittest.defaultTestLoader.discover("tests", top_level_dir=".")
+    loader = unittest.TestLoader()
+    suite = loader.discover("tests", top_level_dir=".")
+    # 自定义 load_tests 可能丢弃加载失败的套件。错误列表含原始 traceback，只报告数量。
+    if loader.errors:
+        sys.exit(f"unittest 测试发现失败，共 {len(loader.errors)} 项错误。请检查测试模块导入和 load_tests。")
     result = unittest.TextTestRunner(verbosity=2, resultclass=OfflineResult).run(suite)
     if result.missing:
         print(f"以下测试模块没有通过的用例：{', '.join(sorted(result.missing))}", file=sys.stderr)
