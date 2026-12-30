@@ -10,7 +10,12 @@ def inject(assembler, chain_definition, chain_items):
     target_node_id = None
     target_input_name = None
 
-    if ksampler_name in assembler.node_map:
+    # 配方指定 Guidance 时，先合并主提示和区域提示，让两者沿用同一引导强度。
+    guidance_id = assembler.node_map.get(chain_definition.get('flux_guidance_node'))
+    if guidance_id and assembler.workflow[guidance_id]['inputs'].get('conditioning'):
+        target_node_id = guidance_id
+        target_input_name = 'conditioning'
+    elif ksampler_name in assembler.node_map:
         ksampler_id = assembler.node_map[ksampler_name]
         if 'positive' in assembler.workflow[ksampler_id]['inputs']:
             target_node_id = ksampler_id
