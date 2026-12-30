@@ -90,6 +90,54 @@ class UnifiedUiSmokeTests(unittest.TestCase):
         self.assertIn("不是本次新生成", failure[1])
         app.close()
 
+    def test_krea_style_examples_resolve_all_images_including_sentence_end(self):
+        from core.execution_plan import build_execution_plan, ExecutionPlanError
+        from tests.test_execution_plan import base_inputs
+        from ui.guidance import prompt_guidance
+
+        examples = prompt_guidance("reference", "multi_reference", "Krea-2-Turbo", "style")["examples"]
+        for count in (1, 2):
+            values = base_inputs(task_type="reference", positive_prompt=examples[count - 1][0])
+            plan = build_execution_plan(values, images=["scene", "style"][:count], reference_role="style")
+            self.assertTrue(plan[0].inputs["positive_prompt"].endswith(f"image {count}."))
+        with self.assertRaisesRegex(ExecutionPlanError, "本次只有 1"):
+            build_execution_plan(values, images=["scene"], reference_role="style")
+
+    def test_hidden_krea_identity_is_ignored_until_switching_back(self):
+        from ui.events import attach_event_handlers, run_handlers
+        from ui.layout import build_ui
+
+        components = {}
+
+        def attach(values, demo):
+            components.update(values)
+            attach_event_handlers(values, demo)
+
+        app = build_ui(attach)
+        self.addCleanup(app.close)
+        run = next(fn for fn in app.fns.values()
+                   if getattr(fn.fn, "__qualname__", "") == "create_unified_run_event.<locals>.execute")
+        args = [component.value for component in run.inputs]
+        slots = components["all_krea2_identity_edit_components_flat_studio"]
+        args[run.inputs.index(slots[0])] = "scene"
+        args[run.inputs.index(components["krea_ref_boost_studio"])] = 6.5
+        args[run.inputs.index(components["krea_grounding_px_studio"])] = 512
+        args[run.inputs.index(components["task_type_studio"])] = "txt2img"
+        args[run.inputs.index(components["run_mode_studio"])] = "single"
+        for model in ("Krea-2-Turbo", "circlestone-labs/Anima-Turbo-v1.0",
+                      "lightx2v/Qwen-Image-Edit-2511-Lightning", "Krea-2-Turbo"):
+            with self.subTest(model=model), mock.patch.object(run_handlers, "execute_generation_plan") as execute:
+                args[run.inputs.index(components["base_model_studio"])] = model
+                run.fn(types.SimpleNamespace(session_hash="switch-model"), lambda *a, **kw: None, *args)
+                execute.assert_called_once()
+                inputs = execute.call_args.args[0][0].inputs
+                if model == "Krea-2-Turbo":
+                    self.assertEqual(inputs["krea2_identity_edit_data"][0], "scene")
+                    self.assertEqual(inputs["reference_options"], {"ref_boost": 6.5, "grounding_px": 512})
+                else:
+                    self.assertEqual(inputs["krea2_identity_edit_data"], [])
+                    self.assertEqual(inputs["reference_options"], {})
+
     def test_input_context_uses_only_visible_inputs_and_current_model(self):
         from ui.events.input_handlers import input_context
         from ui.guidance import model_hint, prompt_guidance
